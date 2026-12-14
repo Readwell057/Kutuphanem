@@ -1,0 +1,82 @@
+name: Kütüphanem APK
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['**.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kutuphanem
+  cancel-in-progress: false
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZIP dosyasını aç ve depoya yükle
+        run: |
+          shopt -s nullglob
+          zipler=(*.zip)
+          if [ ${#zipler[@]} -eq 0 ]; then echo "ZIP yok, mevcut dosyalar derlenecek."; exit 0; fi
+          for z in "${zipler[@]}"; do
+            unzip -o -q "$z" -x '.github/*' '.git/*' -d .
+            rm "$z"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "ZIP açıldı"
+          git push
+
+      - name: Proje kontrolü
+        run: test -f package.json || { echo "::error::package.json bulunamadı. ZIP dosyasını deponun ana dizinine yükleyin."; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Web uygulamasını derle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Android projesini hazırla
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          python3 resources/android-hazirla.py
+
+      - name: APK üret
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: APK'yı adlandır
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Kutuphanem.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kutuphanem-APK
+          path: Kutuphanem.apk
+
+      - name: İndirme sayfasında yayınla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "surum-${{ github.run_number }}" Kutuphanem.apk \
+            --target "$(git rev-parse HEAD)" \
+            --title "Kütüphanem 1.${{ github.run_number }}" \
+            --notes "Tablete Kutuphanem.apk dosyasını indirip kurun."
