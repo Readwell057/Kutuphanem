@@ -1,0 +1,7 @@
+{
+  "appId": "com.kutuphanem.app",
+  "appName": "Kütüphanem",
+  "webDir": "dist",
+  "backgroundColor": "#14110e",
+  "android": { "adjustMarginsForEdgeToEdge": "auto" }
+}

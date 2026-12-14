@@ -1,0 +1,20 @@
+# Kütüphanem
+
+Tablet için 3 boyutlu okuma kütüphanesi. Okuma hedefinizi belirleyin, rafınızı kitaplarla doldurun.
+
+## Kurulum (bir kez)
+1. GitHub'da yeni, boş bir depo açın.
+2. "Add file > Create new file" ile `.github/workflows/derle.yml` dosyasını oluşturun ve `derle.yml` içeriğini yapıştırın.
+3. "Add file > Upload files" ile `Kutuphanem.zip` dosyasını (açmadan) yükleyin.
+4. "Actions" sekmesinde derleme yeşil olunca "Releases" bölümünden `Kutuphanem.apk` dosyasını tablete indirin.
+
+Güncelleme için yeni ZIP'i aynı şekilde yüklemeniz yeterli.
+
+## Notlar
+- Kitap arama ve kapaklar için internet gerekir (Open Library). Kütüphaneniz tablette saklanır.
+- Uygulama silinirse kayıtlar da silinir.
+- `resources/debug.keystore` kişisel kurulum içindir; Play Store'da yayınlamak için kullanmayın.
+
+## Kaynak
+[Folio](https://github.com/GuldenizBektas/folio-digital-library) projesinin Türkçe uyarlamasıdır.
+© 2026 Guldeniz Bektas, MIT lisansı (bkz. LICENSE).
