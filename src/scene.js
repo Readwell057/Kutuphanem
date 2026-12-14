@@ -4,6 +4,8 @@
 // the wide view, and a book that slides off the shelf when you pick it.
 import * as T from 'three';
 
+// Mobil cihazlar için hafif malzeme: fiziksel tabanlı yerine Lambert.
+const lit = ({ roughness, metalness, ...o }) => new T.MeshLambertMaterial(o);
 const SLOT_PICK_OUT = 0.16;
 const SLOT_PICK_TURN = -0.55;
 
@@ -37,8 +39,8 @@ export class LibraryScene {
     this.books = books;
     const host = this.host;
     const R = this.renderer = new T.WebGLRenderer({ antialias: true });
-    R.setPixelRatio(Math.min(window.devicePixelRatio, this.touch ? 1.5 : 2));
-    R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap;
+    R.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+    R.shadowMap.enabled = false;
     R.toneMapping = T.ACESFilmicToneMapping; R.outputColorSpace = T.SRGBColorSpace;
     host.appendChild(R.domElement); R.domElement.style.display = 'block';
     R.domElement.style.touchAction = 'none';
@@ -46,9 +48,16 @@ export class LibraryScene {
     const cam = this.cam = new T.PerspectiveCamera(42, 1, 0.03, 60);
     this.rnd = this.seeded(11);
     this.unit = new T.BoxGeometry(1, 1, 1);
-    this.pageMat = new T.MeshStandardMaterial({ color: '#e4dac2', roughness: .95 });
+    this.pageMat = lit({ color: '#e4dac2', roughness: .95 });
     this.makePool();
+    this.slotGeo = this.unit.clone();
+    // Alt ve arka yüzler hiç görünmez.
+    this.slotGeo.groups = this.slotGeo.groups.filter((_, i) => i !== 3 && i !== 5);
+    this.decor = [];
     this.buildHall(); this.buildLights(); this.buildAtmosphere();
+    this.bakeStatic();
+    this.rebuildDecor();
+    document.addEventListener('visibilitychange', () => { this.dirty = true; });
     this.slots = []; this.reserved = [];
     this.overview = { pos: new T.Vector3(0, 1.72, 7.4), look: new T.Vector3(0, 2.05, 0) };
     // Intro fly-in starts high in the gallery and glides down to the overview.
@@ -58,7 +67,7 @@ export class LibraryScene {
     this.applyTime();
     const resize = () => {
       const w = host.clientWidth, h = host.clientHeight;
-      R.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); this.fitOverview();
+      R.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); this.fitOverview(); this.dirty = true;
     };
     this.ro = new ResizeObserver(resize); this.ro.observe(host); resize();
     this.bindInput();
@@ -156,7 +165,7 @@ export class LibraryScene {
   cv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
   tex(c, rx = 1, ry = 1, rot = 0) {
     const t = new T.CanvasTexture(c);
-    t.colorSpace = T.SRGBColorSpace; t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 8;
+    t.colorSpace = T.SRGBColorSpace; t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 2;
     if (rot) { t.center.set(.5, .5); t.rotation = rot; }
     return t;
   }
@@ -194,11 +203,11 @@ export class LibraryScene {
   makePool() {
     const pal = ['#6b2a22', '#2f4a3a', '#1f2d44', '#8a6a3a', '#d9cfb8', '#4a3a5a', '#7a3d2a', '#2a2622', '#a7814a', '#5c6b4a', '#9b3b2f', '#3c5560', '#e6dcc5', '#3a2a20', '#7d6a4e', '#243a3a', '#b8a888', '#5a2a2e'];
     this.pool = [];
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 16; i++) {
       const color = pal[i % pal.length];
       this.pool.push({
-        spine: new T.MeshStandardMaterial({ map: this.spine({ color, w: 40, h: 280 }), roughness: .72 }),
-        cover: new T.MeshStandardMaterial({ color, roughness: .75 }),
+        spine: lit({ map: this.spine({ color, w: 40, h: 280 }), roughness: .72 }),
+        cover: lit({ color, roughness: .75 }),
       });
     }
   }
@@ -275,19 +284,68 @@ export class LibraryScene {
       x += t + (r() < .2 ? .002 : 0);
     }
   }
-  meshSink(row) {
-    return (b) => {
-      const m = new T.Mesh(this.unit, this.poolMats(b.p));
-      m.scale.set(b.t, b.h, b.d); m.position.set(b.x, b.y, b.z); m.rotation.z = b.rz; m.castShadow = m.receiveShadow = true;
-      this.scene.add(m); row.meshes.push(m);
-    };
+  bookMesh(b) {
+    const m = new T.Mesh(this.unit, this.poolMats(b.p));
+    m.scale.set(b.t, b.h, b.d); m.position.set(b.x, b.y, b.z); m.rotation.z = b.rz;
+    return m;
   }
+  rowSink(row) { return (b) => row.records.push(b); }
   clearRow(row) {
+    row.records = [];
     row.meshes.forEach(m => {
       this.scene.remove(m);
-      if (m.userData.own) m.material.forEach(mt => { if (mt.map) mt.map.dispose(); if (mt !== this.pageMat) mt.dispose(); });
+      m.material.forEach(mt => { if (mt.map) mt.map.dispose(); if (mt !== this.pageMat) mt.dispose(); });
     });
     row.meshes = [];
+  }
+
+  // Aynı malzemeyi kullanan bütün kutuları tek geometride toplar.
+  // Binlerce çizim çağrısı birkaç düzineye iner.
+  merge(meshes) {
+    const base = this.flatUnit || (this.flatUnit = this.unit.toNonIndexed());
+    const buckets = new Map();
+    const v = new T.Vector3(), nm = new T.Matrix3();
+    meshes.forEach(m => {
+      m.updateWorldMatrix(true, false);
+      nm.getNormalMatrix(m.matrixWorld);
+      const many = Array.isArray(m.material);
+      base.groups.forEach((g, face) => {
+        if (many && !m.userData.full && (face === 3 || face === 5)) return;
+        const mt = many ? m.material[face] : m.material;
+        let bk = buckets.get(mt);
+        if (!bk) buckets.set(mt, bk = { position: [], normal: [], uv: [] });
+        const P = base.attributes.position, N = base.attributes.normal, U = base.attributes.uv;
+        for (let i = g.start; i < g.start + g.count; i++) {
+          v.fromBufferAttribute(P, i).applyMatrix4(m.matrixWorld); bk.position.push(v.x, v.y, v.z);
+          v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); bk.normal.push(v.x, v.y, v.z);
+          bk.uv.push(U.getX(i), U.getY(i));
+        }
+      });
+    });
+    return [...buckets].map(([mt, bk]) => {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(bk.position, 3));
+      geo.setAttribute('normal', new T.Float32BufferAttribute(bk.normal, 3));
+      geo.setAttribute('uv', new T.Float32BufferAttribute(bk.uv, 2));
+      const mesh = new T.Mesh(geo, mt);
+      mesh.matrixAutoUpdate = false;
+      return mesh;
+    });
+  }
+  bakeStatic() {
+    this.scene.updateMatrixWorld(true);
+    const list = [];
+    this.scene.traverse(o => { if (o.isMesh && !o.isInstancedMesh && o.geometry === this.unit) list.push(o); });
+    const merged = this.merge(list);
+    list.forEach(m => m.removeFromParent());
+    merged.forEach(m => this.scene.add(m));
+  }
+  // Ayrılan rafların süs kitapları hedef değiştikçe yeniden birleştirilir.
+  rebuildDecor() {
+    this.decor.forEach(m => { this.scene.remove(m); m.geometry.dispose(); });
+    this.decor = this.merge(this.rows.flatMap(r => r.records.map(b => this.bookMesh(b))));
+    this.decor.forEach(m => this.scene.add(m));
+    this.dirty = true;
   }
 
   // ───────────────────────────── architecture
@@ -310,24 +368,17 @@ export class LibraryScene {
       bx(W - 2 * side, .034, .016, mat, 0, yc - .003, D - .006);
     }
     const rows = [];
-    for (let b = 0; b < B; b++) for (let l = 0; l < L; l++) rows.push({ b, l, x0: bx0(b), x1: bx0(b) + bayW, y: plinth + l * (clear + board), clear, D, meshes: [] });
-    if (interactive) { this.rows = rows; this.D = D; rows.forEach(row => this.fillDecor(row, row.x0 + .006, this.meshSink(row))); return; }
-    const batch = {};
-    rows.forEach(row => this.fillDecor(row, row.x0 + .006, (b) => (batch[b.p] = batch[b.p] || []).push(b)));
-    const dummy = new T.Object3D();
-    Object.keys(batch).forEach(p => {
-      const recs = batch[p], im = new T.InstancedMesh(this.unit, this.poolMats(+p), recs.length);
-      recs.forEach((b, i) => { dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, 0, b.rz); dummy.scale.set(b.t, b.h, b.d); dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix); });
-      im.castShadow = shadows; im.receiveShadow = true; parent.add(im);
-    });
+    for (let b = 0; b < B; b++) for (let l = 0; l < L; l++) rows.push({ b, l, x0: bx0(b), x1: bx0(b) + bayW, y: plinth + l * (clear + board), clear, D, meshes: [], records: [] });
+    if (interactive) { this.rows = rows; this.D = D; rows.forEach(row => this.fillDecor(row, row.x0 + .006, this.rowSink(row))); return; }
+    rows.forEach(row => this.fillDecor(row, row.x0 + .006, (b) => parent.add(this.bookMesh(b))));
   }
 
   buildHall() {
     const S = this.scene;
     const wc = this.wood('#4a2e1c', '22,10,4');
-    this.woodMat = new T.MeshStandardMaterial({ map: this.tex(wc), roughness: .5 });
-    this.woodMatV = new T.MeshStandardMaterial({ map: this.tex(wc, 1, 1, Math.PI / 2), roughness: .5 });
-    this.backMat = new T.MeshStandardMaterial({ map: this.tex(this.wood('#2a1a10', '10,5,2'), 3, 1, Math.PI / 2), roughness: .7 });
+    this.woodMat = lit({ map: this.tex(wc), roughness: .5 });
+    this.woodMatV = lit({ map: this.tex(wc, 1, 1, Math.PI / 2), roughness: .5 });
+    this.backMat = lit({ map: this.tex(this.wood('#2a1a10', '10,5,2'), 3, 1, Math.PI / 2), roughness: .7 });
     const mat = this.woodMat, vmat = this.woodMatV;
     const HW = this.HW = 6.6, DEP = this.DEP = 10, CEIL = this.CEIL = 5.7;
     const plane = (w, h, m, x, y, z, rx, ry) => { const p = new T.Mesh(new T.PlaneGeometry(w, h), m); p.position.set(x, y, z); p.rotation.set(rx || 0, ry || 0, 0); p.receiveShadow = true; S.add(p); return p; };
@@ -341,7 +392,7 @@ export class LibraryScene {
       pg.fillStyle = gr; pg.fillRect(0, 0, 1024, 1024);
     }
     this.noise(pg, 1024, 1024, 26000, .06, true);
-    const wall = new T.MeshStandardMaterial({ map: this.tex(pc, 3, 1.5), roughness: .92 });
+    const wall = lit({ map: this.tex(pc, 3, 1.5), roughness: .92 });
     plane(HW * 2, CEIL, wall, 0, CEIL / 2, -.02);
     plane(DEP, CEIL, wall, -HW, CEIL / 2, DEP / 2, 0, Math.PI / 2);
     plane(DEP, CEIL, wall, HW, CEIL / 2, DEP / 2, 0, -Math.PI / 2);
@@ -361,9 +412,9 @@ export class LibraryScene {
     fg.strokeStyle = 'rgba(20,14,10,.5)'; fg.lineWidth = 1.5;
     for (let i = 0; i <= 8; i++) { fg.beginPath(); fg.moveTo(i * ts, 0); fg.lineTo(i * ts, 1024); fg.stroke(); fg.beginPath(); fg.moveTo(0, i * ts); fg.lineTo(1024, i * ts); fg.stroke(); }
     this.noise(fg, 1024, 1024, 18000, .05, true);
-    plane(HW * 2, DEP, new T.MeshStandardMaterial({ map: this.tex(fc, HW * 2 / 5.2, DEP / 5.2), roughness: .3, metalness: .05 }), 0, 0, DEP / 2, -Math.PI / 2, 0);
+    plane(HW * 2, DEP, lit({ map: this.tex(fc, HW * 2 / 5.2, DEP / 5.2), roughness: .3, metalness: .05 }), 0, 0, DEP / 2, -Math.PI / 2, 0);
     // ceiling + beams
-    const dark = new T.MeshStandardMaterial({ color: '#1e140d', roughness: .8 });
+    const dark = lit({ color: '#1e140d', roughness: .8 });
     plane(HW * 2, DEP, dark, 0, CEIL, DEP / 2, Math.PI / 2, 0);
     for (let x = -HW + .9; x < HW; x += 1.65) this.box(.22, .32, DEP, mat, x, CEIL - .16, DEP / 2, S, false);
     for (let z = 1.4; z < DEP; z += 2.2) this.box(HW * 2, .26, .2, mat, 0, CEIL - .13, z, S, false);
@@ -396,13 +447,13 @@ export class LibraryScene {
     [.55, 4.7, 8.9].forEach(z => { this.box(.46, 5.0, .4, vmat, -HW + .23, 2.5, z, S, false); });
     this.box(.5, .25, DEP, mat, -HW + .25, 5.02, DEP / 2, S, false);
     // ladder against left lower case
-    const brass = this.brass = new T.MeshStandardMaterial({ color: '#a88550', metalness: .85, roughness: .32 });
+    const brass = this.brass = lit({ color: '#a88550', metalness: .85, roughness: .32 });
     this.box(3.8, .025, .025, brass, -4.3, 2.36, .52);
     const lad = new T.Group(); lad.position.set(-3.5, 0, 1.24); lad.rotation.x = -.32; S.add(lad);
     this.box(.045, 2.62, .035, mat, -.23, 1.31, 0, lad); this.box(.045, 2.62, .035, mat, .23, 1.31, 0, lad);
     for (let y = .28; y < 2.5; y += .3) this.box(.42, .028, .06, mat, 0, y, 0, lad);
     // right wall windows
-    const frame = new T.MeshStandardMaterial({ color: '#cfc6b4', roughness: .6 });
+    const frame = lit({ color: '#cfc6b4', roughness: .6 });
     this.glass = new T.MeshBasicMaterial({ color: '#8fa3b5' });
     this.windows = [];
     [2.7, 6.6].forEach(wz => {
@@ -414,36 +465,34 @@ export class LibraryScene {
       this.box(.06, wh, .04, frame, HW - .04, wy, wz, S, false);
       for (let k = -1; k <= 2; k++) this.box(.06, .04, ww, frame, HW - .04, wy + k * .8, wz, S, false);
     });
-    this.box(.03, .95, DEP, new T.MeshStandardMaterial({ color: '#2a1d14', roughness: .6 }), HW - .015, .475, DEP / 2, S, false);
+    this.box(.03, .95, DEP, lit({ color: '#2a1d14', roughness: .6 }), HW - .015, .475, DEP / 2, S, false);
     // reading table + banker's lamps
     const tz = 3.9;
     this.box(3.4, .06, 1.1, mat, 0, .76, tz);
     this.box(3.2, .1, .96, vmat, 0, .68, tz);
     for (const [x, z] of [[-1.55, -.45], [1.55, -.45], [-1.55, .45], [1.55, .45]]) this.box(.09, .66, .09, vmat, x, .33, tz + z);
-    this.lampMat = new T.MeshStandardMaterial({ color: '#1d5236', roughness: .25, metalness: .2, emissive: '#0c3a20', emissiveIntensity: .4, side: T.DoubleSide });
+    this.lampMat = lit({ color: '#1d5236', roughness: .25, metalness: .2, emissive: '#0c3a20', emissiveIntensity: .4, side: T.DoubleSide });
     this.glowMat = new T.MeshBasicMaterial({ color: '#ffe2b0' });
-    this.deskLights = [];
-    [-.85, .85].forEach(x => {
+        [-.85, .85].forEach(x => {
       const z = tz - .15;
       const base = new T.Mesh(new T.CylinderGeometry(.07, .08, .025, 32), brass); base.position.set(x, .8, z); base.castShadow = true; S.add(base);
       const stem = new T.Mesh(new T.CylinderGeometry(.008, .008, .34, 12), brass); stem.position.set(x, .97, z); S.add(stem);
       const sh = new T.Mesh(new T.CylinderGeometry(.075, .075, .32, 32, 1, true, 0, Math.PI), this.lampMat); sh.rotation.z = Math.PI / 2; sh.position.set(x, 1.15, z); sh.castShadow = true; S.add(sh);
       const gl = new T.Mesh(new T.PlaneGeometry(.3, .1), this.glowMat); gl.rotation.x = Math.PI / 2; gl.position.set(x, 1.152, z); S.add(gl);
-      const pl = new T.PointLight('#ffc98a', 1, 4, 2); pl.position.set(x, 1.08, z); S.add(pl); this.deskLights.push(pl);
+      
     });
     for (let k = 0; k < 3; k++) {
       const b = { t: .035 + k * .006, h: .22 + k * .02, d: .16 };
       const m = new T.Mesh(this.unit, this.poolMats((k * 7) % this.pool.length)); m.scale.set(b.t, b.h, b.d); m.rotation.z = Math.PI / 2; m.rotation.y = .3 + k * .15;
-      m.position.set(.35, .79 + .02 + k * .04, tz + .1); m.castShadow = m.receiveShadow = true; S.add(m);
+      m.userData.full = true; m.position.set(.35, .79 + .02 + k * .04, tz + .1); m.castShadow = m.receiveShadow = true; S.add(m);
     }
     // pendants
-    this.globeMat = new T.MeshStandardMaterial({ color: '#fff1d8', emissive: '#ffcf8f', emissiveIntensity: 1.4, roughness: .3 });
-    this.pendants = [];
-    [-3.2, 0, 3.2].forEach(x => {
+    this.globeMat = lit({ color: '#fff1d8', emissive: '#ffcf8f', emissiveIntensity: 1.4, roughness: .3 });
+        [-3.2, 0, 3.2].forEach(x => {
       const z = 4.6, y = 4.15;
       const gl = new T.Mesh(new T.SphereGeometry(.17, 32, 16), this.globeMat); gl.position.set(x, y, z); S.add(gl);
       const ch = new T.Mesh(new T.CylinderGeometry(.006, .006, CEIL - y - .17, 6), brass); ch.position.set(x, (CEIL + y + .17) / 2, z); S.add(ch);
-      const pl = new T.PointLight('#ffcf9a', 3, 0, 2); pl.position.set(x, y - .05, z); S.add(pl); this.pendants.push(pl);
+      
     });
   }
 
@@ -484,27 +533,6 @@ export class LibraryScene {
         const m = new T.Mesh(geo, this.shaftMat); m.renderOrder = 2; m.frustumCulled = false; S.add(m);
       });
     });
-    // dust motes
-    const [c, g] = this.cv(64, 64);
-    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.35, 'rgba(255,255,255,.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    const N = 1100;
-    this.dustBase = new Float32Array(N * 3); this.dustPh = new Float32Array(N);
-    const pos = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) {
-      // Half of the motes live inside the sunbeams, the rest drift through the hall.
-      let x, y, z;
-      if (i < N * .5) {
-        const w = this.windows[i % this.windows.length], t = Math.random() * 7;
-        x = w.x + dir.x * t; y = w.y + (Math.random() - .5) * w.h + dir.y * t; z = w.z + (Math.random() - .5) * w.w + dir.z * t;
-      } else { x = (Math.random() - .5) * 12.6; y = .3 + Math.random() * 5; z = .5 + Math.random() * 9; }
-      this.dustBase.set([x, Math.max(.1, y), z], i * 3); this.dustPh[i] = Math.random() * 100;
-    }
-    pos.set(this.dustBase);
-    const geo = new T.BufferGeometry(); geo.setAttribute('position', new T.BufferAttribute(pos, 3));
-    this.dustMat = new T.PointsMaterial({ map: new T.CanvasTexture(c), size: .022, color: '#ffe8c2', transparent: true, opacity: .55, depthWrite: false, blending: T.AdditiveBlending, sizeAttenuation: true });
-    this.dust = new T.Points(geo, this.dustMat); this.dust.frustumCulled = false; S.add(this.dust);
   }
 
   buildLights() {
@@ -512,12 +540,8 @@ export class LibraryScene {
     this.hemi = new T.HemisphereLight('#ffe6c8', '#2a1c12', .5); S.add(this.hemi);
     this.front = new T.DirectionalLight('#ffdcb4', .6); this.front.position.set(-1, 3.5, 9); S.add(this.front);
     const sun = this.sun = new T.DirectionalLight('#c9d8ea', 1.2); sun.position.set(14, 6.5, 6); sun.target.position.set(0, 1.2, 1.2);
-    sun.castShadow = true; sun.shadow.mapSize.set(window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048, window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
-    Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 6, bottom: -4, near: 2, far: 30 });
-    sun.shadow.bias = -.0004; sun.shadow.normalBias = .015;
     S.add(sun); S.add(sun.target);
     const spot = this.spot = new T.SpotLight('#ffd49a', 0, 0, .3, .55, 1.6);
-    spot.castShadow = true; spot.shadow.mapSize.set(window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048, window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048); spot.shadow.bias = -.0005; spot.shadow.normalBias = .01;
     S.add(spot); S.add(spot.target);
   }
 
@@ -525,16 +549,17 @@ export class LibraryScene {
   applyTime() {
     const day = this.day;
     this.lv = day
-      ? { hemi: 1.0, front: .9, sun: 3.2, pend: 1.2, desk: .5, glow: .5, glass: '#e6eef2', exp: 1.0, shaft: .42, shaftC: '#fff1d6', dust: .7 }
-      : { hemi: .4, front: .55, sun: .9, pend: 4, desk: 1.4, glow: 1.4, glass: '#6f8396', exp: 1.12, shaft: .16, shaftC: '#a9bedb', dust: .4 };
+      ? { hemi: 1.7, front: 1.3, sun: 3.2, glow: .5, glass: '#e6eef2', exp: 1.0, shaft: .42, shaftC: '#fff1d6', dust: .7 }
+      : { hemi: 1.25, front: 1.2, sun: .9, glow: 1.4, glass: '#6f8396', exp: 1.12, shaft: .16, shaftC: '#a9bedb', dust: .4 };
     this.glass.color.set(this.lv.glass); this.sun.color.set(day ? '#fff4e2' : '#b9cce2');
     this.renderer.toneMappingExposure = this.lv.exp;
     this.shaftMat.uniforms.uColor.value.set(this.lv.shaftC);
+    this.shaftMat.visible = day; this.dirty = true;
   }
 
   // ───────────────────────────── reserved shelf
   reserve(N) {
-    this.reserved.forEach(row => { this.clearRow(row); this.fillDecor(row, row.x0 + .006, this.meshSink(row)); });
+    this.reserved.forEach(row => { this.clearRow(row); this.fillDecor(row, row.x0 + .006, this.rowSink(row)); });
     this.reserved = []; this.slots = [];
     if (this.plate) { this.scene.remove(this.plate); this.plate = null; }
     const order = [[1, 3], [1, 2], [1, 4], [1, 1], [0, 3], [2, 3], [0, 2], [2, 2], [1, 5], [1, 0], [0, 4], [2, 4], [0, 1], [2, 1], [0, 5], [2, 5], [0, 0], [2, 0]];
@@ -547,13 +572,13 @@ export class LibraryScene {
       const start = row.x0 + .012;
       for (let k = 0; k < n; k++) {
         const h = .25 + ((idx * 7919) % 5) * .009, d = .2;
-        const cover = new T.MeshStandardMaterial({ color: '#e9dfc9', roughness: .7 });
-        const coverPx = new T.MeshStandardMaterial({ color: '#e9dfc9', roughness: .6 });
-        const sp = new T.MeshStandardMaterial({ map: this.spine({ color: '#ece3cf', w: 48, h: 320, ghost: true, num: idx + 1 }), roughness: .68, emissive: '#ffcf86', emissiveIntensity: 0 });
-        const m = new T.Mesh(this.unit, [coverPx, cover, this.pageMat, this.pageMat, sp, this.pageMat]);
+        const cover = lit({ color: '#e9dfc9', roughness: .7 });
+        const coverPx = lit({ color: '#e9dfc9', roughness: .6 });
+        const sp = lit({ map: this.spine({ color: '#ece3cf', w: 48, h: 320, ghost: true, num: idx + 1 }), roughness: .68, emissive: '#ffcf86', emissiveIntensity: 0 });
+        const m = new T.Mesh(this.slotGeo, [coverPx, cover, this.pageMat, this.pageMat, sp, this.pageMat]);
         m.scale.set(.035, h, d); m.castShadow = m.receiveShadow = true;
         m.position.set(start + k * .04 + .0175, row.y + h / 2, this.D - .02 - d / 2);
-        m.userData = { slot: idx, own: true, basePos: m.position.clone(), pick: 0, hov: 0, glow: 0 };
+        m.userData = { slot: idx, basePos: m.position.clone(), pick: 0, hov: 0, glow: 0 };
         this.scene.add(m); row.meshes.push(m); this.slots.push(m);
         const bk = this.books[idx]; if (bk) this.applyBook(m, bk);
         idx++;
@@ -565,11 +590,12 @@ export class LibraryScene {
         g.fillStyle = gr; g.fillRect(0, 0, 256, 64); g.strokeStyle = 'rgba(60,40,15,.6)'; g.lineWidth = 3; g.strokeRect(5, 5, 246, 54);
         g.fillStyle = '#3a2810'; g.font = '600 34px "Cormorant Garamond"'; g.textAlign = 'center'; g.textBaseline = 'middle';
         g.fillText(`${N} kitap`, 128, 34);
-        this.plate = this.box(.15, .026, .004, new T.MeshStandardMaterial({ map: this.tex(c), metalness: .7, roughness: .35 }), start + .085, row.y - .02, this.D + .004);
+        this.plate = this.box(.15, .026, .004, lit({ map: this.tex(c), metalness: .7, roughness: .35 }), start + .085, row.y - .02, this.D + .004);
       }
-      this.fillDecor(row, start + n * .04 + .008, this.meshSink(row));
+      this.fillDecor(row, start + n * .04 + .008, this.rowSink(row));
       this.reserved.push(row); rem -= n;
     }
+    this.rebuildDecor();
     let a = 1e9, bx = -1e9, c = 1e9, d = -1e9;
     this.slots.forEach(m => { a = Math.min(a, m.position.x); bx = Math.max(bx, m.position.x); c = Math.min(c, m.position.y - m.scale.y / 2); d = Math.max(d, m.position.y + m.scale.y / 2); });
     this.zone = { cx: (a + bx) / 2, cy: (c + d) / 2, w: bx - a + .1, h: d - c + .06 };
@@ -604,7 +630,7 @@ export class LibraryScene {
   setCover(m, f) {
     m.userData.form = f;
     const mt = m.material[0]; if (mt.map) mt.map.dispose();
-    mt.map = this.tex(this.coverCanvas(f, m.userData.slot)); mt.color.set('#ffffff'); mt.needsUpdate = true;
+    mt.map = this.tex(this.coverCanvas(f, m.userData.slot)); mt.color.set('#ffffff'); mt.needsUpdate = true; this.dirty = true;
   }
   applyBook(m, b) {
     const col = b.color || '#6b2a22', sp = m.material[4];
@@ -619,7 +645,7 @@ export class LibraryScene {
     sp.map = this.spine({ color: '#ece3cf', w: 48, h: 320, ghost: true, num: m.userData.slot + 1 }); sp.needsUpdate = true;
     m.material[1].color.set('#e9dfc9');
     const c = m.material[0]; if (c.map) { c.map.dispose(); c.map = null; } c.color.set('#e9dfc9'); c.needsUpdate = true;
-    m.userData.filled = false; m.userData.form = null;
+    m.userData.filled = false; m.userData.form = null; this.dirty = true;
   }
 
   // Public slot API used by the UI.
@@ -649,7 +675,7 @@ export class LibraryScene {
     const dist = Math.max(.85, Math.max((z.h / 2 + .14) / tv, (z.w / 2 + .16) / (tv * cam.aspect)) * 1.12);
     return { pos: new T.Vector3(z.cx, z.cy + .02, this.D + dist), look: new T.Vector3(z.cx, z.cy - .03, this.D * .3) };
   }
-  tween(dur, fn, tag) { this.tweens = this.tweens.filter(t => !tag || t.tag !== tag); this.tweens.push({ t0: performance.now(), dur, fn, tag }); }
+  tween(dur, fn, tag) { dur *= .45; this.tweens = this.tweens.filter(t => !tag || t.tag !== tag); this.tweens.push({ t0: performance.now(), dur, fn, tag }); }
   ease(x) { return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; }
   moveCam(to, dur) {
     const fp = this.camPos.clone(), fl = this.camLook.clone();
@@ -683,35 +709,30 @@ export class LibraryScene {
 
   // ───────────────────────────── frame
   tick(now) {
+    const moving = this.tweens.length > 0
+      || Math.abs(this.look.ty - this.look.yaw) > 1e-3 || Math.abs(this.look.tp - this.look.pitch) > 1e-3
+      || this.slots.some((m, i) => Math.abs((this.hover === i ? 1 : 0) - m.userData.hov) > .01);
+    if (!moving && !this.dirty) return;
+    this.dirty = false;
     this.tweens = this.tweens.filter(t => { const p = Math.min(1, (now - t.t0) / t.dur); t.fn(this.ease(p)); return p < 1; });
     const L = this.lv, dm = this.dim;
     this.hemi.intensity = L.hemi * dm; this.front.intensity = L.front * (.4 + .6 * dm); this.sun.intensity = L.sun * (.45 + .55 * dm);
-    this.pendants.forEach(p => p.intensity = L.pend * (.35 + .65 * dm)); this.deskLights.forEach(p => p.intensity = L.desk * (.5 + .5 * dm));
     this.globeMat.emissiveIntensity = L.glow * (.6 + .4 * dm);
     this.spot.intensity = this.spotI * 28;
     this.shaftMat.uniforms.uI.value = L.shaft * (.35 + .65 * dm);
-    this.dustMat.opacity = L.dust * (.45 + .55 * dm);
-    const k = now / 1000, hov = this.hover;
-
-    // Dust drifts on slow, independent currents.
-    const arr = this.dust.geometry.attributes.position.array, B = this.dustBase, P = this.dustPh;
-    for (let i = 0, n = P.length; i < n; i++) {
-      const ph = P[i], j = i * 3;
-      arr[j] = B[j] + Math.sin(k * .11 + ph) * .22;
-      arr[j + 1] = B[j + 1] + Math.sin(k * .07 + ph * 1.7) * .16;
-      arr[j + 2] = B[j + 2] + Math.cos(k * .09 + ph * .6) * .2;
-    }
-    this.dust.geometry.attributes.position.needsUpdate = true;
+    const hov = this.hover;
 
     // Slots: hover nudge + tilt, the pick slide-out, the glow after filing a book.
     this.slots.forEach((m, i) => {
       const u = m.userData;
       u.hov += ((hov === i ? 1 : 0) - u.hov) * .16;
       const p = u.pick;
+      // Raftaki kitabın yan kapakları görünmez; çizme.
+      m.material[0].visible = m.material[1].visible = p > .001 || u.hov > .01;
       m.position.set(u.basePos.x, u.basePos.y + p * .025, u.basePos.z + u.hov * .045 + p * SLOT_PICK_OUT);
       m.rotation.set(u.hov * .06 * (1 - p), p * SLOT_PICK_TURN, 0);
       const sp = m.material[4];
-      if (!u.filled) sp.emissiveIntensity = this.spotI * (.06 + .05 * Math.sin(k * 2.2 - i * .35)) + u.hov * .12;
+      if (!u.filled) sp.emissiveIntensity = this.spotI * .08 + u.hov * .12;
       else sp.emissiveIntensity = u.glow * .5;
     });
 

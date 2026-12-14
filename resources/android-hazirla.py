@@ -26,3 +26,21 @@ gradle.write_text(s, encoding='utf-8')
 hedef = Path.home() / '.android'
 hedef.mkdir(exist_ok=True)
 shutil.copy('resources/debug.keystore', hedef / 'debug.keystore')
+
+# Telefonun yazı boyutu ayarı düzeni bozmasın.
+java = Path('android/app/src/main/java/com/kutuphanem/app/MainActivity.java')
+if not java.exists():
+    sys.exit('MainActivity.java bulunamadı')
+java.write_text('''package com.kutuphanem.app;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getBridge().getWebView().getSettings().setTextZoom(100);
+    }
+}
+''', encoding='utf-8')

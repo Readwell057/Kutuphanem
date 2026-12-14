@@ -113,7 +113,7 @@ function openSlot(i) {
   scene.modalOpen = true; scene.pickSlot(i);
   renderHud();
   // Let the book slide off the shelf before the card lands on top of it.
-  setTimeout(() => { if (state.modal === i) renderModal(); }, 420);
+  setTimeout(() => { if (state.modal === i) renderModal(); }, 180);
 }
 function closeModal({ keep } = {}) {
   const i = state.modal; if (i == null) return;
