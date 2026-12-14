@@ -10,6 +10,10 @@ Tablet için 3 boyutlu okuma kütüphanesi. Okuma hedefinizi belirleyin, rafın�
 
 Güncelleme için yeni ZIP'i aynı şekilde yüklemeniz yeterli.
 
+## Arama ve istatistik
+- **Kitap ara:** kitap veya yazar adından birkaç harf yazın, sonuca dokunun; kamera kitaba gider.
+- **İstatistik:** kayıtlı, rafta, okunan ve okunacak kitap sayıları.
+
 ## Notlar
 - Kitap arama ve kapaklar için internet gerekir (Open Library). Kütüphaneniz tablette saklanır.
 - Uygulama silinirse kayıtlar da silinir.

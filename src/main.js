@@ -28,7 +28,7 @@ function toast(msg) {
 }
 
 // ───────────────────────────── state
-const state = { phase: 'intro', goal: '20', goalN: 0, books: {}, modal: null, form: null, hover: null, wide: false, day: false };
+const state = { phase: 'intro', goal: '20', goalN: 0, books: {}, modal: null, form: null, hover: null, wide: false, day: false, sheet: null, found: null };
 try {
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
   if (s) Object.assign(state, { goalN: s.goal || 0, goal: String(s.goal || 20), books: s.books || {}, day: !!s.day });
@@ -44,6 +44,7 @@ const scene = new LibraryScene($('stage'), {
   onHover: (s) => { state.hover = s; renderHud(); },
   onPick: (i) => openSlot(i),
   onWideChange: (w) => { state.wide = w; renderHud(); },
+  onFoundClear: () => { state.found = null; renderHud(); },
 });
 if (import.meta.env.DEV) window.__folio = scene;
 
@@ -61,7 +62,7 @@ function renderChrome() {
   renderHud();
 }
 function renderHud() {
-  const shelf = state.phase === 'shelf', open = state.modal != null;
+  const shelf = state.phase === 'shelf', open = state.modal != null || state.sheet != null;
   $('hud').hidden = !shelf || open;
   if (!shelf) return;
   const done = doneCount(), hb = state.hover != null ? state.books[state.hover] : null;
@@ -69,6 +70,10 @@ function renderHud() {
     : state.hover != null ? (hb ? `${hb.title}${hb.author ? ' — ' + hb.author : ''}` : `${state.hover + 1}. yer · boş`)
       : (done ? 'Ayrıntı eklemek veya güncellemek için bir kitap seçin.' : 'Rafınız hazır. İlk kitabınız için boş bir yere dokunun.');
   $('viewLabel').textContent = state.wide ? 'Rafıma dön' : 'Geniş görünüm';
+  const fb = state.found != null ? state.books[state.found] : null;
+  if (fb) $('hint').textContent = `${fb.title}${fb.author ? ' — ' + fb.author : ''} · ${state.found + 1}. yerde`;
+  ['searchBtn', 'statsBtn', 'viewBtn', 'changeGoalBtn'].forEach(id => { $(id).hidden = !!fb; });
+  $('openFoundBtn').hidden = $('doneFoundBtn').hidden = !fb;
   $('progress').style.width = state.goalN ? Math.round(done / state.goalN * 100) + '%' : '0%';
 }
 
@@ -79,7 +84,8 @@ $('reserveBtn').addEventListener('click', () => submitGoal());
 document.querySelectorAll('.quick').forEach(b => b.addEventListener('click', () => { state.goal = b.dataset.n; $('goalInput').value = state.goal; }));
 $('viewBtn').addEventListener('click', () => scene.setWide(!state.wide));
 $('changeGoalBtn').addEventListener('click', () => {
-  state.phase = 'intro'; state.hover = null; state.wide = false;
+  state.phase = 'intro'; state.hover = null; state.wide = false; state.found = null;
+  scene.clearHighlight();
   scene.phase = 'intro'; scene.unfocus(); renderChrome();
 });
 $('timeToggle').addEventListener('click', () => { state.day = !state.day; scene.setDay(state.day); persist(); renderChrome(); });
@@ -109,7 +115,8 @@ function openSlot(i) {
   const b = state.books[i];
   state.form = { title: '', author: '', status: 'Okunuyor', start: today(), end: '', pages: '', current: '', rating: 0, notes: '', tags: [], color: SW[i % SW.length], cover: '', ...(b || {}) };
   state.form.tags = [...(state.form.tags || [])];
-  state.modal = i; state.hover = null;
+  state.modal = i; state.hover = null; state.found = null;
+  scene.clearHighlight({ keep: i });
   scene.modalOpen = true; scene.pickSlot(i);
   renderHud();
   // Let the book slide off the shelf before the card lands on top of it.
@@ -338,14 +345,123 @@ function applyResult(k) {
   if (r.cover) coverColor(r.cover).then(col => { if (col && state.form && state.form.cover === r.cover) { state.form.color = col; renderCardParts(); queuePreview(); } });
 }
 
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.modal != null) closeModal(); });
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (state.modal != null) closeModal(); else if (state.sheet) closeSheet();
+});
+
+// ───────────────────────────── arama ve istatistik
+// Büyük/küçük harf ve Türkçe karakter duyarsız: "kurk" yazınca "Kürk" bulunur.
+const fold = (s) => String(s || '').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i');
+const allBooks = () => Object.entries(state.books).map(([k, b]) => ({ ...b, i: +k }));
+
+function openSheet(kind) {
+  if (state.found != null) dismissFound();
+  state.sheet = kind; state.hover = null; scene.modalOpen = true;
+  const title = kind === 'search' ? 'Kitap ara' : 'İstatistik';
+  $('sheetRoot').innerHTML = `
+  <div class="backdrop sheet-back">
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="${title}">
+      <div class="sheet-head">
+        <h2>${title}</h2>
+        <button type="button" class="btn btn-icon" data-close aria-label="Kapat"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      ${kind === 'search' ? '<input class="input sheet-input" id="q" type="search" placeholder="Kitap adı veya yazar…" autocomplete="off" aria-label="Kitap adı veya yazar">' : ''}
+      <div class="sheet-body" id="sheetBody"></div>
+    </div>
+  </div>`;
+  const back = $('sheetRoot').firstElementChild;
+  back.addEventListener('click', (e) => {
+    if (e.target === back || e.target.closest('[data-close]')) return closeSheet();
+    const hit = e.target.closest('[data-slot]');
+    if (hit) showOnShelf(+hit.dataset.slot);
+  });
+  if (kind === 'search') {
+    $('q').addEventListener('input', renderResults);
+    renderResults(); $('q').focus();
+  } else renderStats();
+  renderHud();
+}
+function closeSheet() {
+  if (!state.sheet) return;
+  document.activeElement?.blur();
+  state.sheet = null; $('sheetRoot').innerHTML = ''; scene.modalOpen = false;
+  renderChrome();
+}
+
+function renderResults() {
+  const words = fold($('q').value).split(/\s+/).filter(Boolean), books = allBooks();
+  const list = books.filter(b => { const t = fold(`${b.title} ${b.author}`); return words.every(w => t.includes(w)); })
+    .sort((a, b) => {
+      const starts = (x) => words.length && (fold(x.title).startsWith(words[0]) || fold(x.author).startsWith(words[0])) ? 0 : 1;
+      return starts(a) - starts(b) || String(a.title).localeCompare(String(b.title), 'tr');
+    });
+  $('sheetBody').innerHTML = !books.length ? '<p class="sheet-empty">Rafta henüz kitap yok.</p>'
+    : !list.length ? '<p class="sheet-empty">Bu harflerle eşleşen kitap bulunamadı.</p>'
+      : `<p class="sheet-count">${list.length} kitap</p>` + list.map(b => `
+        <button type="button" class="found-row" data-slot="${b.i}">
+          <span class="found-spine" style="background:${esc(b.color)}"></span>
+          <span class="found-text"><b>${esc(b.title)}</b><i>${esc(b.author || 'Yazar bilinmiyor')}</i></span>
+          <span class="found-meta">${esc(b.status)}<br>${b.i < state.goalN ? `${b.i + 1}. yer` : 'hedef dışı'}</span>
+        </button>`).join('');
+}
+
+function showOnShelf(i) {
+  if (i >= state.goalN) return toast('Bu kitap hedefin dışında. Görmek için okuma hedefini büyütün.');
+  closeSheet();
+  state.found = i; renderHud();
+  // Klavye kapanıp ekran eski boyutuna dönsün, sonra kamera yaklaşsın.
+  setTimeout(() => { if (state.found === i) scene.highlight(i); }, 250);
+}
+function dismissFound() { state.found = null; scene.clearHighlight(); renderHud(); }
+
+function renderStats() {
+  const books = allBooks(), shown = books.filter(b => b.i < state.goalN);
+  const by = (s) => books.filter(b => b.status === s).length;
+  const read = by('Bitti'), year = new Date().getFullYear();
+  const pages = books.reduce((n, b) => n + (b.status === 'Bitti' ? (+b.pages || +b.current || 0) : (+b.current || 0)), 0);
+  const rated = books.filter(b => b.rating > 0);
+  const avg = rated.length ? (rated.reduce((n, b) => n + b.rating, 0) / rated.length).toLocaleString('tr-TR', { maximumFractionDigits: 1 }) : '—';
+  const pct = state.goalN ? Math.min(100, Math.round(read / state.goalN * 100)) : 0;
+  const top = (values) => {
+    const m = new Map(); values.filter(Boolean).forEach(v => m.set(v, (m.get(v) || 0) + 1));
+    return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'tr')).slice(0, 5);
+  };
+  const tile = (n, l) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`;
+  const table = (h, rows) => rows.length ? `<h4>${h}</h4>` + rows.map(([k, n]) => `<div class="stat-row"><span>${esc(k)}</span><span>${n}</span></div>`).join('') : '';
+  $('sheetBody').innerHTML = `
+    <div class="stats">
+      ${tile(books.length, 'Kayıtlı kitap')}
+      ${tile(shown.length, 'Rafa yerleştirilen')}
+      ${tile(Math.max(0, state.goalN - shown.length), 'Boş yer')}
+      ${tile(read, 'Okunan')}
+      ${tile(by('Okunuyor'), 'Okunuyor')}
+      ${tile(by('Okunacak'), 'Okunacak')}
+    </div>
+    <h4>Okuma hedefi</h4>
+    <div class="stat-row"><span>${read} / ${state.goalN} kitap okundu</span><span>%${pct}</span></div>
+    <div class="stat-bar"><div style="width:${pct}%"></div></div>
+    <h4>Diğer</h4>
+    <div class="stat-row"><span>${year} yılında bitirilen</span><span>${books.filter(b => b.status === 'Bitti' && String(b.end).startsWith(String(year))).length}</span></div>
+    <div class="stat-row"><span>Okunan toplam sayfa</span><span>${pages.toLocaleString('tr-TR')}</span></div>
+    <div class="stat-row"><span>Ortalama puan (5 üzerinden)</span><span>${avg}</span></div>
+    ${table('En çok okunan yazarlar', top(books.filter(b => b.status === 'Bitti').map(b => b.author)))}
+    ${table('Türlere göre kitaplar', top(books.flatMap(b => b.tags || [])))}`;
+}
+
+$('searchBtn').addEventListener('click', () => openSheet('search'));
+$('statsBtn').addEventListener('click', () => openSheet('stats'));
+$('openFoundBtn').addEventListener('click', () => { if (state.found != null) openSlot(state.found); });
+$('doneFoundBtn').addEventListener('click', dismissFound);
 
 // Android geri tuşu
 App.addListener('backButton', () => {
   if (state.modal != null) {
     const s = $('suggest');
     if (s && !s.hidden) hideSuggest(); else closeModal();
-  } else if (state.phase === 'shelf' && state.wide) scene.setWide(false);
+  } else if (state.sheet) closeSheet();
+  else if (state.found != null) dismissFound();
+  else if (state.phase === 'shelf' && state.wide) scene.setWide(false);
   else if (state.phase === 'intro' && state.goalN > 0 && scene.renderer) { state.goal = String(state.goalN); submitGoal(); }
   else App.exitApp();
 });

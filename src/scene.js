@@ -10,8 +10,10 @@ const SLOT_PICK_OUT = 0.16;
 const SLOT_PICK_TURN = -0.55;
 
 export class LibraryScene {
-  constructor(host, { onHover, onPick, onWideChange } = {}) {
+  constructor(host, { onHover, onPick, onWideChange, onFoundClear } = {}) {
     this.host = host;
+    this.onFoundClear = onFoundClear || (() => {});
+    this.found = null;
     this.onHover = onHover || (() => {});
     this.onPick = onPick || (() => {});
     this.onWideChange = onWideChange || (() => {});
@@ -68,6 +70,7 @@ export class LibraryScene {
     const resize = () => {
       const w = host.clientWidth, h = host.clientHeight;
       R.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); this.fitOverview(); this.dirty = true;
+      if (this.found != null && this.slots[this.found]) { const view = this.slotView(this.found); this.camPos.copy(view.pos); this.camLook.copy(view.look); }
     };
     this.ro = new ResizeObserver(resize); this.ro.observe(host); resize();
     this.bindInput();
@@ -148,7 +151,7 @@ export class LibraryScene {
     R.domElement.addEventListener('click', (e) => {
       if (drag && drag.moved) return;
       const s = pick(e);
-      if (s == null) return;
+      if (s == null) { if (this.found != null) { this.clearHighlight(); this.onFoundClear(); } return; }
       if (this.touch) this.hover = null;
       if (this.wide) this.setWide(false); else this.onPick(s);
     });
@@ -560,7 +563,7 @@ export class LibraryScene {
   // ───────────────────────────── reserved shelf
   reserve(N) {
     this.reserved.forEach(row => { this.clearRow(row); this.fillDecor(row, row.x0 + .006, this.rowSink(row)); });
-    this.reserved = []; this.slots = [];
+    this.reserved = []; this.slots = []; this.found = null;
     if (this.plate) { this.scene.remove(this.plate); this.plate = null; }
     const order = [[1, 3], [1, 2], [1, 4], [1, 1], [0, 3], [2, 3], [0, 2], [2, 2], [1, 5], [1, 0], [0, 4], [2, 4], [0, 1], [2, 1], [0, 5], [2, 5], [0, 0], [2, 0]];
     let rem = N, idx = 0, first = true;
@@ -697,6 +700,7 @@ export class LibraryScene {
   }
   setWide(w) {
     if (!this.zone || w === this.wide) return;
+    if (w && this.found != null) { this.returnSlot(this.found); this.found = null; this.onFoundClear(); }
     this.wide = w; this.hover = null; this.onHover(null);
     this.look.ty = this.look.tp = 0;
     if (w) {
@@ -705,6 +709,31 @@ export class LibraryScene {
     } else this.focusZone(2);
     this.renderer.domElement.style.cursor = w ? 'grab' : 'default';
     this.onWideChange(w);
+  }
+
+  // ───────────────────────────── aranan kitap
+  slotView(i) {
+    const p = this.slots[i].userData.basePos, tv = Math.tan(this.cam.fov * Math.PI / 360);
+    const dist = Math.max(.27 / tv, .24 / (tv * this.cam.aspect));
+    return { pos: new T.Vector3(p.x, p.y + .02, this.D + dist), look: new T.Vector3(p.x, p.y - .02, this.D * .3) };
+  }
+  // Kitabı raftan yarıya kadar çıkarır, parlatır ve kamerayı ona yaklaştırır.
+  highlight(i) {
+    const m = this.slots[i]; if (!m) return false;
+    if (this.found != null && this.found !== i) this.returnSlot(this.found);
+    if (this.wide) this.setWide(false);
+    this.found = i; this.look.ty = this.look.tp = 0;
+    const p0 = m.userData.pick; this.tween(1400, (e) => { m.userData.pick = p0 + (.7 - p0) * e; }, 'pick' + i);
+    this.moveCam(this.slotView(i), 2200);
+    this.dirty = true;
+    return true;
+  }
+  clearHighlight({ keep } = {}) {
+    const i = this.found; if (i == null) return;
+    this.found = null;
+    if (keep !== i) this.returnSlot(i);
+    this.moveCam(this.zoneView(), 1600);
+    this.dirty = true;
   }
 
   // ───────────────────────────── frame
@@ -733,7 +762,7 @@ export class LibraryScene {
       m.rotation.set(u.hov * .06 * (1 - p), p * SLOT_PICK_TURN, 0);
       const sp = m.material[4];
       if (!u.filled) sp.emissiveIntensity = this.spotI * .08 + u.hov * .12;
-      else sp.emissiveIntensity = u.glow * .5;
+      else sp.emissiveIntensity = this.found === i ? .35 : u.glow * .5;
     });
 
     // Camera: base path, mouse parallax, and drag-to-look in the wide view.
