@@ -10,7 +10,9 @@ const SLOT_PICK_OUT = 0.16;
 const SLOT_PICK_TURN = -0.55;
 
 export class LibraryScene {
-  constructor(host, { onHover, onPick, onWideChange, onFoundClear } = {}) {
+  constructor(host, { onHover, onPick, onWideChange, onFoundClear, onFreeChange } = {}) {
+    this.onFreeChange = onFreeChange || (() => {});
+    this.free = null; // serbest yakınlaştırma: { x, y, dist }
     this.host = host;
     this.onFoundClear = onFoundClear || (() => {});
     this.found = null;
@@ -41,7 +43,7 @@ export class LibraryScene {
     this.books = books;
     const host = this.host;
     const R = this.renderer = new T.WebGLRenderer({ antialias: true });
-    R.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+    R.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
     R.shadowMap.enabled = false;
     R.toneMapping = T.ACESFilmicToneMapping; R.outputColorSpace = T.SRGBColorSpace;
     host.appendChild(R.domElement); R.domElement.style.display = 'block';
@@ -70,7 +72,7 @@ export class LibraryScene {
     const resize = () => {
       const w = host.clientWidth, h = host.clientHeight;
       R.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); this.fitOverview(); this.dirty = true;
-      if (this.found != null && this.slots[this.found]) { const view = this.slotView(this.found); this.camPos.copy(view.pos); this.camLook.copy(view.look); }
+      if (!this.free && this.found != null && this.slots[this.found]) { const view = this.slotView(this.found); this.camPos.copy(view.pos); this.camLook.copy(view.look); }
     };
     this.ro = new ResizeObserver(resize); this.ro.observe(host); resize();
     this.bindInput();
@@ -111,64 +113,135 @@ export class LibraryScene {
       });
       return best;
     };
-    // İki parmakla yakınlaştırma / uzaklaştırma: görünüm değiştirir.
-    const fingers = new Map(); let pinch = 0;
-    const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
-    const lift = (e) => { fingers.delete(e.pointerId); if (fingers.size < 2) pinch = 0; };
-    window.addEventListener('pointerup', lift); window.addEventListener('pointercancel', lift);
-    let drag = null;
-    R.domElement.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'touch') {
-        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (fingers.size === 2) { pinch = gap(); if (drag) drag.moved = true; return; }
-      }
-      drag = { x: e.clientX, y: e.clientY, yaw: this.look.ty, pitch: this.look.tp, moved: false };
+    const canvas = R.domElement;
+    const fingers = new Map(); let drag = null, last = null;
+    const two = () => {
+      const [a, b] = [...fingers.values()];
+      return { gap: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    };
+    const active = () => this.phase === 'shelf' && !this.modalOpen;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.size === 1) drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, yaw: this.look.ty, pitch: this.look.tp, moved: false };
+      else { if (drag) drag.moved = true; last = two(); }
     });
-    window.addEventListener('pointerup', () => { if (drag) setTimeout(() => { drag = null; }, 0); });
-    R.domElement.addEventListener('pointermove', (e) => {
-      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (fingers.size === 2) {
-        const d = gap();
-        if (pinch && this.phase === 'shelf' && !this.modalOpen && Math.abs(d - pinch) > 60) { this.setWide(d < pinch); pinch = 0; }
-        return;
+    canvas.addEventListener('pointermove', (e) => {
+      const f = fingers.get(e.pointerId);
+      if (f) { f.x = e.clientX; f.y = e.clientY; }
+      // İki parmak: parmakların ortasındaki noktaya doğru yakınlaş / uzaklaş.
+      if (fingers.size >= 2) {
+        const now = two();
+        if (active() && last && now.gap > 10 && last.gap > 10) {
+          this.enterFree();
+          this.zoomAt(last.gap / now.gap, now.x, now.y);
+          this.panBy(now.x - last.x, now.y - last.y);
+        }
+        last = now; return;
       }
-      if (drag && this.wide && (e.buttons & 1)) {
+      // Tek parmak: geniş görünümde etrafa bak, diğer durumda raflar arasında gez.
+      if (f && drag && active()) {
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+        if (!drag.moved && Math.hypot(dx, dy) > 9) { drag.moved = true; drag.lx = e.clientX; drag.ly = e.clientY; }
         if (drag.moved) {
-          // Grab semantics: drag the room, the view moves the other way.
-          this.look.ty = Math.max(-1.0, Math.min(1.0, drag.yaw - dx * .0035));
-          this.look.tp = Math.max(-.35, Math.min(.5, drag.pitch + dy * .0028));
-          R.domElement.style.cursor = 'grabbing';
+          if (this.wide) {
+            this.look.ty = Math.max(-1.0, Math.min(1.0, drag.yaw - dx * .0035));
+            this.look.tp = Math.max(-.35, Math.min(.5, drag.pitch + dy * .0028));
+          } else {
+            this.enterFree();
+            this.panBy(e.clientX - drag.lx, e.clientY - drag.ly);
+          }
+          drag.lx = e.clientX; drag.ly = e.clientY;
           return;
         }
       }
       const s = pick(e);
       if (s !== this.hover) { this.hover = s; this.onHover(s); }
-      R.domElement.style.cursor = s != null ? 'pointer' : this.wide ? 'grab' : 'default';
+      canvas.style.cursor = s != null ? 'pointer' : 'grab';
     });
-    R.domElement.addEventListener('pointerleave', () => { if (this.hover != null) { this.hover = null; this.onHover(null); } });
-    R.domElement.addEventListener('click', (e) => {
+    const lift = (e) => {
+      if (!fingers.delete(e.pointerId)) return;
+      last = fingers.size >= 2 ? two() : null;
+      // Bir parmak kaldı: görüntü sıçramasın.
+      if (fingers.size === 1 && drag) {
+        const [f] = fingers.values();
+        Object.assign(drag, { x: f.x, y: f.y, lx: f.x, ly: f.y, yaw: this.look.ty, pitch: this.look.tp, moved: true });
+      }
+    };
+    window.addEventListener('pointerup', lift); window.addEventListener('pointercancel', lift);
+    canvas.addEventListener('pointerleave', () => { if (this.hover != null) { this.hover = null; this.onHover(null); } });
+    canvas.addEventListener('click', (e) => {
       if (drag && drag.moved) return;
       const s = pick(e);
       if (s == null) { if (this.found != null) { this.clearHighlight(); this.onFoundClear(); } return; }
       if (this.touch) this.hover = null;
       if (this.wide) this.setWide(false); else this.onPick(s);
     });
-    R.domElement.addEventListener('wheel', (e) => {
-      if (this.phase !== 'shelf' || this.modalOpen) return;
-      e.preventDefault();
-      if (e.deltaY > 8 && !this.wide) this.setWide(true);
-      else if (e.deltaY < -8 && this.wide) this.setWide(false);
+    canvas.addEventListener('wheel', (e) => {
+      if (!active()) return;
+      e.preventDefault(); this.enterFree(); this.zoomAt(Math.exp(e.deltaY * .0015), e.clientX, e.clientY);
     }, { passive: false });
   }
+
+  // ───────────────────────────── serbest yakınlaştırma
+  clampFree(f) {
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    f.x = clamp(f.x, -5.9, 5.9); f.y = clamp(f.y, .2, 4.9);
+    // Üst katta balkon var; oraya fazla sokulup duvarın içine girme.
+    const min = .28 + .57 * clamp((f.y - 2.2) / .3, 0, 1);
+    f.dist = clamp(f.dist, min, Math.max(1.5, this.overview.pos.z - this.D));
+    return f;
+  }
+  enterFree() {
+    if (this.free) return;
+    this.tweens = this.tweens.filter(t => t.tag !== 'cam');
+    this.free = this.clampFree({ x: this.camLook.x, y: this.camLook.y, dist: this.camPos.z - this.D });
+    this.look.ty = this.look.tp = this.look.yaw = this.look.pitch = 0;
+    if (this.wide) { this.wide = false; this.onWideChange(false); }
+    // Diğer raflar da görünsün diye salonu aydınlat.
+    const d0 = this.dim; this.tween(700, (e) => { this.dim = d0 + (.85 - d0) * e; }, 'light');
+    this.applyFree(); this.onFreeChange(true);
+  }
+  leaveFree() {
+    if (!this.free) return;
+    this.free = null; this.tweens = this.tweens.filter(t => t.tag !== 'zoom'); this.onFreeChange(false);
+  }
+  applyFree() {
+    const f = this.free; if (!f) return;
+    this.camPos.set(f.x, f.y, this.D + f.dist); this.camLook.set(f.x, f.y, 0);
+    this.dirty = true;
+  }
+  // factor < 1 yakınlaştırır. (px, py) ekrandaki sabit kalacak nokta.
+  zoomAt(factor, px, py) {
+    const f = this.free; if (!f) return;
+    const r = this.renderer.domElement.getBoundingClientRect(), tv = Math.tan(this.cam.fov * Math.PI / 360);
+    const nx = px == null ? 0 : ((px - r.left) / r.width) * 2 - 1, ny = py == null ? 0 : 1 - ((py - r.top) / r.height) * 2;
+    const before = f.dist;
+    f.dist *= factor; this.clampFree(f);
+    f.x += nx * tv * this.cam.aspect * (before - f.dist); f.y += ny * tv * (before - f.dist);
+    this.clampFree(f); this.applyFree();
+  }
+  panBy(dx, dy) {
+    const f = this.free; if (!f) return;
+    const unit = 2 * f.dist * Math.tan(this.cam.fov * Math.PI / 360) / this.renderer.domElement.clientHeight;
+    f.x -= dx * unit; f.y += dy * unit;
+    this.clampFree(f); this.applyFree();
+  }
+  // + ve − düğmeleri
+  zoomStep(factor) {
+    if (this.phase !== 'shelf') return;
+    this.enterFree();
+    const d0 = this.free.dist, d1 = this.clampFree({ ...this.free, dist: d0 * factor }).dist;
+    this.tween(500, (e) => { if (!this.free) return; this.free.dist = d0 + (d1 - d0) * e; this.clampFree(this.free); this.applyFree(); }, 'zoom');
+  }
+  resetView() { this.leaveFree(); this.focusZone(2); }
 
   // ───────────────────────────── helpers
   seeded(s) { return () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; }; }
   cv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
   tex(c, rx = 1, ry = 1, rot = 0) {
     const t = new T.CanvasTexture(c);
-    t.colorSpace = T.SRGBColorSpace; t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 2;
+    t.colorSpace = T.SRGBColorSpace; t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 4;
     if (rot) { t.center.set(.5, .5); t.rotation = rot; }
     return t;
   }
@@ -209,7 +282,7 @@ export class LibraryScene {
     for (let i = 0; i < 16; i++) {
       const color = pal[i % pal.length];
       this.pool.push({
-        spine: lit({ map: this.spine({ color, w: 40, h: 280 }), roughness: .72 }),
+        spine: lit({ map: this.spine({ color, w: 64, h: 448 }), roughness: .72 }),
         cover: lit({ color, roughness: .75 }),
       });
     }
@@ -563,7 +636,7 @@ export class LibraryScene {
   // ───────────────────────────── reserved shelf
   reserve(N) {
     this.reserved.forEach(row => { this.clearRow(row); this.fillDecor(row, row.x0 + .006, this.rowSink(row)); });
-    this.reserved = []; this.slots = []; this.found = null;
+    this.reserved = []; this.slots = []; this.found = null; this.leaveFree();
     if (this.plate) { this.scene.remove(this.plate); this.plate = null; }
     const order = [[1, 3], [1, 2], [1, 4], [1, 1], [0, 3], [2, 3], [0, 2], [2, 2], [1, 5], [1, 0], [0, 4], [2, 4], [0, 1], [2, 1], [0, 5], [2, 5], [0, 0], [2, 0]];
     let rem = N, idx = 0, first = true;
@@ -638,7 +711,7 @@ export class LibraryScene {
   applyBook(m, b) {
     const col = b.color || '#6b2a22', sp = m.material[4];
     if (sp.map) sp.map.dispose();
-    sp.map = this.spine({ color: col, title: b.title || 'İsimsiz', author: b.author, w: 64, h: 448 });
+    sp.map = this.spine({ color: col, title: b.title || 'İsimsiz', author: b.author, w: 128, h: 896 });
     sp.emissiveIntensity = 0; sp.needsUpdate = true;
     m.material[1].color.set(col); this.setCover(m, b);
     m.userData.filled = true;
@@ -693,6 +766,7 @@ export class LibraryScene {
     this.tween(dur * 1000, (e) => { this.dim = d0 + (.3 - d0) * e; this.spotI = s0 + (1 - s0) * e; }, 'light');
   }
   unfocus() {
+    this.leaveFree();
     this.wide = false; this.look.ty = this.look.tp = 0;
     this.moveCam(this.overview, 2000);
     const d0 = this.dim, s0 = this.spotI;
@@ -701,6 +775,7 @@ export class LibraryScene {
   setWide(w) {
     if (!this.zone || w === this.wide) return;
     if (w && this.found != null) { this.returnSlot(this.found); this.found = null; this.onFoundClear(); }
+    this.leaveFree();
     this.wide = w; this.hover = null; this.onHover(null);
     this.look.ty = this.look.tp = 0;
     if (w) {
@@ -722,6 +797,7 @@ export class LibraryScene {
     const m = this.slots[i]; if (!m) return false;
     if (this.found != null && this.found !== i) this.returnSlot(this.found);
     if (this.wide) this.setWide(false);
+    this.leaveFree();
     this.found = i; this.look.ty = this.look.tp = 0;
     const p0 = m.userData.pick; this.tween(1400, (e) => { m.userData.pick = p0 + (.7 - p0) * e; }, 'pick' + i);
     this.moveCam(this.slotView(i), 2200);
@@ -732,7 +808,8 @@ export class LibraryScene {
     const i = this.found; if (i == null) return;
     this.found = null;
     if (keep !== i) this.returnSlot(i);
-    this.moveCam(this.zoneView(), 1600);
+    // Kullanıcı kendisi geziniyorsa kamerayı elinden alma.
+    if (!this.free) this.moveCam(this.zoneView(), 1600);
     this.dirty = true;
   }
 

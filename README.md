@@ -10,6 +10,9 @@ Tablet için 3 boyutlu okuma kütüphanesi. Okuma hedefinizi belirleyin, rafın�
 
 Güncelleme için yeni ZIP'i aynı şekilde yüklemeniz yeterli.
 
+## Yakınlaştırma
+İki parmakla istediğiniz rafa yaklaşıp uzaklaşın, tek parmakla raflar arasında gezin. **+ / −** düğmeleri de kullanılabilir; **Rafıma dön** başa getirir.
+
 ## Arama ve istatistik
 - **Kitap ara:** kitap veya yazar adından birkaç harf yazın, sonuca dokunun; kamera kitaba gider.
 - **İstatistik:** kayıtlı, rafta, okunan ve okunacak kitap sayıları.

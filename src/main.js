@@ -28,7 +28,7 @@ function toast(msg) {
 }
 
 // ───────────────────────────── state
-const state = { phase: 'intro', goal: '20', goalN: 0, books: {}, modal: null, form: null, hover: null, wide: false, day: false, sheet: null, found: null };
+const state = { phase: 'intro', goal: '20', goalN: 0, books: {}, modal: null, form: null, hover: null, wide: false, day: false, sheet: null, found: null, free: false };
 try {
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
   if (s) Object.assign(state, { goalN: s.goal || 0, goal: String(s.goal || 20), books: s.books || {}, day: !!s.day });
@@ -44,6 +44,7 @@ const scene = new LibraryScene($('stage'), {
   onHover: (s) => { state.hover = s; renderHud(); },
   onPick: (i) => openSlot(i),
   onWideChange: (w) => { state.wide = w; renderHud(); },
+  onFreeChange: (v) => { state.free = v; renderHud(); },
   onFoundClear: () => { state.found = null; renderHud(); },
 });
 if (import.meta.env.DEV) window.__folio = scene;
@@ -64,16 +65,21 @@ function renderChrome() {
 function renderHud() {
   const shelf = state.phase === 'shelf', open = state.modal != null || state.sheet != null;
   $('hud').hidden = !shelf || open;
+  $('zoom').hidden = !shelf || open;
   if (!shelf) return;
   const done = doneCount(), hb = state.hover != null ? state.books[state.hover] : null;
-  $('hint').textContent = state.wide ? 'Etrafa bakmak için sürükleyin. Rafınıza dönmek için bir kitaba dokunun.'
+  $('hint').textContent = state.wide ? 'Etrafa bakmak için sürükleyin, yakınlaşmak için iki parmak kullanın.'
     : state.hover != null ? (hb ? `${hb.title}${hb.author ? ' — ' + hb.author : ''}` : `${state.hover + 1}. yer · boş`)
       : (done ? 'Ayrıntı eklemek veya güncellemek için bir kitap seçin.' : 'Rafınız hazır. İlk kitabınız için boş bir yere dokunun.');
-  $('viewLabel').textContent = state.wide ? 'Rafıma dön' : 'Geniş görünüm';
+  $('viewLabel').textContent = state.wide || state.free ? 'Rafıma dön' : 'Geniş görünüm';
   const fb = state.found != null ? state.books[state.found] : null;
   if (fb) $('hint').textContent = `${fb.title}${fb.author ? ' — ' + fb.author : ''} · ${state.found + 1}. yerde`;
   ['searchBtn', 'statsBtn', 'viewBtn', 'changeGoalBtn'].forEach(id => { $(id).hidden = !!fb; });
   $('openFoundBtn').hidden = $('doneFoundBtn').hidden = !fb;
+  // Yakından bakarken alttaki panel küçülsün, raflar kapanmasın.
+  const compact = state.free && !fb;
+  $('hint').hidden = compact;
+  if (compact) $('statsBtn').hidden = $('changeGoalBtn').hidden = true;
   $('progress').style.width = state.goalN ? Math.round(done / state.goalN * 100) + '%' : '0%';
 }
 
@@ -82,7 +88,9 @@ $('goalInput').addEventListener('input', (e) => { state.goal = e.target.value; }
 $('goalInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitGoal(); });
 $('reserveBtn').addEventListener('click', () => submitGoal());
 document.querySelectorAll('.quick').forEach(b => b.addEventListener('click', () => { state.goal = b.dataset.n; $('goalInput').value = state.goal; }));
-$('viewBtn').addEventListener('click', () => scene.setWide(!state.wide));
+$('viewBtn').addEventListener('click', () => { if (state.free) scene.resetView(); else scene.setWide(!state.wide); });
+$('zoomInBtn').addEventListener('click', () => scene.zoomStep(.65));
+$('zoomOutBtn').addEventListener('click', () => scene.zoomStep(1.55));
 $('changeGoalBtn').addEventListener('click', () => {
   state.phase = 'intro'; state.hover = null; state.wide = false; state.found = null;
   scene.clearHighlight();
@@ -461,6 +469,7 @@ App.addListener('backButton', () => {
     if (s && !s.hidden) hideSuggest(); else closeModal();
   } else if (state.sheet) closeSheet();
   else if (state.found != null) dismissFound();
+  else if (state.phase === 'shelf' && state.free) scene.resetView();
   else if (state.phase === 'shelf' && state.wide) scene.setWide(false);
   else if (state.phase === 'intro' && state.goalN > 0 && scene.renderer) { state.goal = String(state.goalN); submitGoal(); }
   else App.exitApp();

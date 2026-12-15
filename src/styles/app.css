@@ -234,3 +234,8 @@ input[type=number]::-webkit-inner-spin-button { opacity: .35; }
 .stat-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--color-divider); font-size: 14px; }
 .stat-bar { height: 8px; background: var(--color-neutral-300); border-radius: 4px; overflow: hidden; margin-top: 8px; }
 .stat-bar > div { height: 100%; background: var(--color-accent); }
+
+/* yakınlaştırma düğmeleri */
+.zoom { position: absolute; right: 10px; top: 45%; transform: translateY(-50%); display: flex; flex-direction: column; overflow: hidden; }
+.zoom button { width: 46px; height: 48px; background: transparent; border: 0; color: #e1ad66; font-size: 26px; font-family: var(--font-body); cursor: pointer; }
+.zoom button + button { border-top: 1px solid rgba(243,242,242,.14); }
