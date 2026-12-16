@@ -1,4 +1,4 @@
-name: Kütüphanem APK
+name: Kütüphanem APK ve Windows
 
 on:
   push:
@@ -79,4 +79,42 @@ jobs:
           gh release create "surum-${{ github.run_number }}" Kutuphanem.apk \
             --target "$(git rev-parse HEAD)" \
             --title "Kütüphanem 1.${{ github.run_number }}" \
-            --notes "Tablete Kutuphanem.apk dosyasını indirip kurun."
+            --notes "Android için Kutuphanem.apk, Windows için Kutuphanem.exe dosyasını indirin."
+
+  windows:
+    needs: derle
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # ZIP açma işlemi önceki adımda yeni bir kayıt olarak eklendi; en güncel halini al.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Web uygulamasını derle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Windows uygulamasını paketle
+        run: |
+          npm install --no-save --no-audit --no-fund electron@33 electron-builder@25
+          npx electron-builder --win portable --config electron-builder.yml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kutuphanem-Windows
+          path: release/Kutuphanem.exe
+
+      - name: İndirme sayfasına ekle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "surum-${{ github.run_number }}" release/Kutuphanem.exe --clobber
