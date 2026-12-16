@@ -5,6 +5,10 @@ import '@fontsource/lora/400.css';
 import '@fontsource/lora/400-italic.css';
 import '@fontsource/lora/600.css';
 import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import * as Sync from './sync.js';
 import './styles/classical.css';
 import './styles/app.css';
 import { LibraryScene } from './scene.js';
@@ -28,15 +32,24 @@ function toast(msg) {
 }
 
 // ───────────────────────────── state
-const state = { phase: 'intro', goal: '20', goalN: 0, books: {}, modal: null, form: null, hover: null, wide: false, day: false, sheet: null, found: null, free: false };
+const state = { phase: 'intro', goal: '20', goalN: 0, goalU: 0, books: {}, shelves: {}, dead: {}, modal: null, form: null, hover: null, wide: false, day: false, sheet: null, found: null, free: false, moveFrom: null, moveTo: null };
+let migrated = false;
 try {
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-  if (s) Object.assign(state, { goalN: s.goal || 0, goal: String(s.goal || 20), books: s.books || {}, day: !!s.day });
+  if (s) {
+    Object.assign(state, { goalN: s.goal || 0, goalU: s.goalU || 0, goal: String(s.goal || 20), books: s.books || {}, shelves: s.shelves || {}, dead: s.dead || {}, day: !!s.day });
+    // Eski sürümden gelen kitaplara kimlik ver (eşitleme için gerekli).
+    Object.values(state.books).forEach(b => { if (!b.id) { b.id = Sync.uid(); b.u = Date.now(); } });
+    if (state.goalN && !state.goalU) state.goalU = Date.now();
+    migrated = !s.v;
+  }
 } catch (e) { /* fresh start */ }
-const persist = () => {
-  try { localStorage.setItem(KEY, JSON.stringify({ goal: state.goalN, books: state.books, day: state.day })); }
+const persist = ({ noSync } = {}) => {
+  try { localStorage.setItem(KEY, JSON.stringify({ v: 2, goal: state.goalN, goalU: state.goalU, books: state.books, shelves: state.shelves, dead: state.dead, day: state.day })); }
   catch (e) { console.warn('Kaydedilemedi', e); toast('Kaydedilemedi: depolama alanı dolu olabilir.'); }
+  if (!noSync) scheduleSync();
 };
+if (migrated) persist({ noSync: true });
 const doneCount = () => Object.keys(state.books).filter(k => +k < state.goalN).length;
 
 // ───────────────────────────── scene
@@ -48,6 +61,12 @@ const scene = new LibraryScene($('stage'), {
   onFoundClear: () => { state.found = null; renderHud(); },
 });
 if (import.meta.env.DEV) window.__folio = scene;
+
+// ───────────────────────────── raf adları
+const shelfName = (k) => ((state.shelves[k] || {}).name || '').trim();
+const shelfTitle = (k) => `${k + 1}. Raf${shelfName(k) ? ': ' + shelfName(k) : ''}`;
+const slotLabel = (i) => { const k = scene.shelfOf(i); return k >= 0 ? `${shelfTitle(k)} · ${i + 1}. yer` : `${i + 1}. yer`; };
+const shelfNames = () => state.shelves;
 
 // ───────────────────────────── chrome: top bar, intro, hud
 const SUN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
@@ -68,18 +87,19 @@ function renderHud() {
   $('zoom').hidden = !shelf || open;
   if (!shelf) return;
   const done = doneCount(), hb = state.hover != null ? state.books[state.hover] : null;
-  $('hint').textContent = state.wide ? 'Etrafa bakmak için sürükleyin, yakınlaşmak için iki parmak kullanın.'
-    : state.hover != null ? (hb ? `${hb.title}${hb.author ? ' — ' + hb.author : ''}` : `${state.hover + 1}. yer · boş`)
-      : (done ? 'Ayrıntı eklemek veya güncellemek için bir kitap seçin.' : 'Rafınız hazır. İlk kitabınız için boş bir yere dokunun.');
-  $('viewLabel').textContent = state.wide || state.free ? 'Rafıma dön' : 'Geniş görünüm';
   const fb = state.found != null ? state.books[state.found] : null;
-  if (fb) $('hint').textContent = `${fb.title}${fb.author ? ' — ' + fb.author : ''} · ${state.found + 1}. yerde`;
-  ['searchBtn', 'statsBtn', 'viewBtn', 'changeGoalBtn'].forEach(id => { $(id).hidden = !!fb; });
+  let hint;
+  if (fb) hint = `${fb.title}${fb.author ? ' — ' + fb.author : ''} · ${slotLabel(state.found)}`;
+  else if (state.wide) hint = 'Etrafa bakmak için sürükleyin, yakınlaşmak için iki parmak kullanın.';
+  else if (state.hover != null) hint = hb ? `${hb.title}${hb.author ? ' — ' + hb.author : ''} · ${slotLabel(state.hover)}` : `${slotLabel(state.hover)} · boş`;
+  else hint = done ? 'Ayrıntı eklemek veya güncellemek için bir kitap seçin.' : 'Rafınız hazır. İlk kitabınız için boş bir yere dokunun.';
+  $('hint').textContent = hint;
+  const away = state.wide || state.free;
+  ['searchBtn', 'shelvesBtn', 'statsBtn', 'moreBtn'].forEach(id => { $(id).hidden = !!fb; });
+  $('viewBtn').hidden = !!fb || !away;
   $('openFoundBtn').hidden = $('doneFoundBtn').hidden = !fb;
   // Yakından bakarken alttaki panel küçülsün, raflar kapanmasın.
-  const compact = state.free && !fb;
-  $('hint').hidden = compact;
-  if (compact) $('statsBtn').hidden = $('changeGoalBtn').hidden = true;
+  $('hint').hidden = state.free && !fb;
   $('progress').style.width = state.goalN ? Math.round(done / state.goalN * 100) + '%' : '0%';
 }
 
@@ -88,28 +108,33 @@ $('goalInput').addEventListener('input', (e) => { state.goal = e.target.value; }
 $('goalInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitGoal(); });
 $('reserveBtn').addEventListener('click', () => submitGoal());
 document.querySelectorAll('.quick').forEach(b => b.addEventListener('click', () => { state.goal = b.dataset.n; $('goalInput').value = state.goal; }));
-$('viewBtn').addEventListener('click', () => { if (state.free) scene.resetView(); else scene.setWide(!state.wide); });
+$('viewBtn').addEventListener('click', () => { if (state.free) scene.resetView(); else scene.setWide(false); });
 $('zoomInBtn').addEventListener('click', () => scene.zoomStep(.65));
 $('zoomOutBtn').addEventListener('click', () => scene.zoomStep(1.55));
-$('changeGoalBtn').addEventListener('click', () => {
+function changeGoal() {
+  closeSheet();
   state.phase = 'intro'; state.hover = null; state.wide = false; state.found = null;
   scene.clearHighlight();
   scene.phase = 'intro'; scene.unfocus(); renderChrome();
-});
-$('timeToggle').addEventListener('click', () => { state.day = !state.day; scene.setDay(state.day); persist(); renderChrome(); });
+}
+$('timeToggle').addEventListener('click', () => { state.day = !state.day; scene.setDay(state.day); persist({ noSync: true }); renderChrome(); });
 
 function submitGoal() {
   const N = Math.max(1, Math.min(120, parseInt(state.goal, 10) || 0));
   if (!N || !scene.renderer) return;
   // Hedef küçültülse de kayıtlı kitaplar silinmez; hedef büyütülünce geri gelir.
-  const books = state.books;
-  const hidden = Object.keys(books).filter(k => +k >= N).length;
+  const hidden = Object.keys(state.books).filter(k => +k >= N).length;
   if (hidden) toast(`${hidden} kitap yeni hedefin dışında kaldı. Silinmedi; hedefi büyütünce geri gelir.`);
   document.activeElement?.blur();
-  Object.assign(state, { goalN: N, goal: String(N), books, phase: 'shelf', wide: false });
+  if (N !== state.goalN) state.goalU = Date.now();
+  Object.assign(state, { goalN: N, goal: String(N), phase: 'shelf', wide: false });
   $('goalInput').value = state.goal;
-  scene.setBooks(books); scene.reserve(N); scene.phase = 'shelf'; scene.wide = false; scene.focusZone(2.8);
+  buildShelf(N);
   persist(); renderChrome();
+}
+function buildShelf(N) {
+  scene.setBooks(state.books); scene.reserve(N); scene.setShelfNames(state.shelves);
+  scene.phase = 'shelf'; scene.wide = false; scene.focusZone(2.8);
 }
 
 // ───────────────────────────── catalogue card
@@ -132,21 +157,35 @@ function openSlot(i) {
 }
 function closeModal({ keep } = {}) {
   const i = state.modal; if (i == null) return;
+  clearTimeout(searchT); if (searchCtl) searchCtl.abort();
   state.modal = null; state.form = null; $('modalRoot').innerHTML = '';
   scene.modalOpen = false; if (!keep) scene.restoreSlot(i); scene.returnSlot(i);
-  renderChrome();
+  renderChrome(); applyDeferred();
 }
 function saveBook() {
   const i = state.modal, f = { ...state.form };
   if (!f.title.trim()) f.title = 'İsimsiz';
+  f.id = (state.books[i] && state.books[i].id) || f.id || Sync.uid(); f.u = Date.now();
   state.books = { ...state.books, [i]: f }; persist();
   scene.setBooks(state.books); scene.fillSlot(i, f);
   closeModal({ keep: true });
 }
 function removeBook() {
-  const i = state.modal, books = { ...state.books }; delete books[i];
+  const i = state.modal, books = { ...state.books }, old = books[i];
+  if (old && old.id) state.dead = { ...state.dead, [old.id]: Date.now() };
+  delete books[i];
   state.books = books; persist(); scene.setBooks(books); scene.emptySlot(i);
   closeModal({ keep: true });
+}
+// Kitabı başka bir yere taşır; hedef doluysa iki kitabın yerini değiştirir.
+function moveBook(from, to) {
+  const a = state.books[from], b = state.books[to]; if (!a || from === to) return;
+  const now = Date.now(), books = { ...state.books };
+  if (b) { books[from] = { ...b, u: now }; books[to] = { ...a, u: now }; }
+  else { delete books[from]; books[to] = { ...a, u: now }; }
+  state.books = books; persist(); scene.setBooks(books);
+  if (books[from]) scene.fillSlot(from, books[from]); else scene.emptySlot(from);
+  scene.fillSlot(to, books[to]);
 }
 
 const STAR = (on) => `<svg width="17" height="17" viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
@@ -213,7 +252,7 @@ function renderModal() {
           <textarea class="f-notes" id="fNotes" rows="2" placeholder="Altını çizdiğiniz bir satır…">${esc(f.notes)}</textarea>
         </div>
         <div class="card-actions">
-          ${canRemove ? '<button class="btn btn-ghost" data-act="remove" style="color:var(--color-accent-700);">Raftan kaldır</button>' : ''}
+          ${canRemove ? '<button class="btn btn-ghost" data-act="remove" style="color:var(--color-accent-700);">Raftan kaldır</button><button class="btn btn-secondary" data-act="move">Taşı</button>' : ''}
           <div class="grow"></div>
           <button class="btn btn-secondary" data-act="close">Vazgeç</button>
           <button class="btn btn-primary" data-act="save">Rafa yerleştir</button>
@@ -270,6 +309,7 @@ function onCardClick(e) {
   if (d.act === 'close') return closeModal();
   if (d.act === 'save') return saveBook();
   if (d.act === 'remove') return removeBook();
+  if (d.act === 'move') { const i = state.modal; saveBook(); return openSheet('move', i); }
   if (d.status) {
     if (d.status === 'Bitti' && !f.end) { f.end = today(); $('fEnd').value = f.end; }
     return setField('status', d.status);
@@ -306,6 +346,7 @@ function scheduleSearch() {
   searchT = setTimeout(() => runSearch(q), 350);
 }
 async function runSearch(q) {
+  if (!$('spin')) return; // kart kapanmış
   if (searchCtl) searchCtl.abort();
   searchCtl = new AbortController();
   $('spin').hidden = false;
@@ -378,10 +419,12 @@ window.addEventListener('keydown', (e) => {
 const fold = (s) => String(s || '').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i');
 const allBooks = () => Object.entries(state.books).map(([k, b]) => ({ ...b, i: +k }));
 
-function openSheet(kind) {
+const TITLES = { search: 'Kitap ara', stats: 'İstatistik', shelves: 'Raflar', move: 'Kitabı taşı', more: 'Diğer' };
+function openSheet(kind, arg) {
   if (state.found != null) dismissFound();
   state.sheet = kind; state.hover = null; scene.modalOpen = true;
-  const title = kind === 'search' ? 'Kitap ara' : 'İstatistik';
+  if (kind === 'move') { state.moveFrom = arg; state.moveTo = null; }
+  const title = TITLES[kind];
   $('sheetRoot').innerHTML = `
   <div class="backdrop sheet-back">
     <div class="sheet" role="dialog" aria-modal="true" aria-label="${title}">
@@ -391,25 +434,35 @@ function openSheet(kind) {
       </div>
       ${kind === 'search' ? '<input class="input sheet-input" id="q" type="search" placeholder="Kitap adı veya yazar…" autocomplete="off" aria-label="Kitap adı veya yazar">' : ''}
       <div class="sheet-body" id="sheetBody"></div>
+      ${kind === 'more' ? '<input type="file" id="importFile" accept=".json,application/json" hidden>' : ''}
     </div>
   </div>`;
   const back = $('sheetRoot').firstElementChild;
   back.addEventListener('click', (e) => {
     if (e.target === back || e.target.closest('[data-close]')) return closeSheet();
-    const hit = e.target.closest('[data-slot]');
-    if (hit) showOnShelf(+hit.dataset.slot);
+    const t = e.target.closest('[data-slot],[data-to],[data-focus],[data-do]'); if (!t) return;
+    const d = t.dataset;
+    if (d.slot != null) showOnShelf(+d.slot);
+    else if (d.to != null) onMoveTile(+d.to);
+    else if (d.focus != null) { const k = +d.focus; closeSheet(); setTimeout(() => scene.focusShelf(k), 150); }
+    else if (d.do) onSheetAction(d.do);
   });
-  if (kind === 'search') {
-    $('q').addEventListener('input', renderResults);
-    renderResults(); $('q').focus();
-  } else renderStats();
+  back.addEventListener('change', (e) => {
+    if (e.target.dataset.shelfName != null) setShelfName(+e.target.dataset.shelfName, e.target.value);
+    if (e.target.id === 'importFile') onImportFile(e);
+  });
+  if (kind === 'search') { $('q').addEventListener('input', renderResults); renderResults(); $('q').focus(); }
+  else if (kind === 'stats') renderStats();
+  else if (kind === 'shelves') renderShelves();
+  else if (kind === 'move') renderMove();
+  else renderMore();
   renderHud();
 }
 function closeSheet() {
   if (!state.sheet) return;
   document.activeElement?.blur();
   state.sheet = null; $('sheetRoot').innerHTML = ''; scene.modalOpen = false;
-  renderChrome();
+  renderChrome(); applyDeferred();
 }
 
 function renderResults() {
@@ -425,7 +478,7 @@ function renderResults() {
         <button type="button" class="found-row" data-slot="${b.i}">
           <span class="found-spine" style="background:${esc(b.color)}"></span>
           <span class="found-text"><b>${esc(b.title)}</b><i>${esc(b.author || 'Yazar bilinmiyor')}</i></span>
-          <span class="found-meta">${esc(b.status)}<br>${b.i < state.goalN ? `${b.i + 1}. yer` : 'hedef dışı'}</span>
+          <span class="found-meta">${esc(b.status)}<br>${b.i < state.goalN ? esc(slotLabel(b.i)) : 'hedef dışı'}</span>
         </button>`).join('');
 }
 
@@ -472,6 +525,218 @@ function renderStats() {
     ${table('Türlere göre kitaplar', top(books.flatMap(b => b.tags || [])))}`;
 }
 
+// ───────────────────────────── raflar ve yer değiştirme
+function renderShelves() {
+  const list = scene.shelves;
+  $('sheetBody').innerHTML = !list.length ? '<p class="sheet-empty">Önce okuma hedefinizi belirleyin.</p>'
+    : '<p class="sheet-count">Rafa bir ad verin (örn. “Macera” ya da “Halil İnalcık”). Ad, rafın altındaki plakada görünür.</p>'
+    + list.map((sh, k) => {
+      let full = 0; for (let j = sh.first; j < sh.first + sh.count; j++) if (state.books[j]) full++;
+      return `<div class="shelf-row">
+        <div class="shelf-top"><b>${k + 1}. Raf</b><span class="shelf-meta">${full} / ${sh.count} yer dolu</span><button type="button" class="btn btn-secondary" data-focus="${k}">Rafı göster</button></div>
+        <input class="input" data-shelf-name="${k}" maxlength="40" placeholder="Raf adı…" value="${esc(shelfName(k))}" aria-label="${k + 1}. raf adı" autocomplete="off">
+      </div>`;
+    }).join('');
+}
+function setShelfName(k, v) {
+  const name = String(v).trim().slice(0, 40);
+  if (name === shelfName(k)) return;
+  state.shelves = { ...state.shelves, [k]: { name, u: Date.now() } };
+  persist(); scene.setShelfNames(state.shelves);
+}
+
+function renderMove() {
+  const from = state.moveFrom, src = state.books[from];
+  if (!src) return closeSheet();
+  const to = state.moveTo, dst = to != null ? state.books[to] : null;
+  const tiles = scene.shelves.map((sh, k) => {
+    let t = '';
+    for (let j = sh.first; j < sh.first + sh.count; j++) {
+      const b = state.books[j], cls = j === from ? 'cur' : b ? 'full' : 'empty';
+      t += `<button type="button" class="tile ${cls}${j === to ? ' sel' : ''}" data-to="${j}" ${b ? `style="background:${esc(b.color)}"` : ''} aria-label="${j + 1}. yer, ${b ? esc(b.title) : 'boş'}">${j + 1}</button>`;
+    }
+    return `<h4>${esc(shelfTitle(k))}</h4><div class="tiles">${t}</div>`;
+  }).join('');
+  $('sheetBody').innerHTML = `
+    <p class="sheet-count">“${esc(src.title)}” için yeni yer seçin. Boş bir yere dokunursanız kitap oraya taşınır; dolu bir yere dokunursanız iki kitabın yeri değişir.</p>
+    ${dst ? `<div class="move-confirm"><span>“${esc(src.title)}” ile “${esc(dst.title)}” yer değiştirsin mi?</span><button type="button" class="btn btn-primary" data-do="swap">Yer değiştir</button><button type="button" class="btn btn-ghost" data-do="noswap">Vazgeç</button></div>` : ''}
+    ${tiles}
+    <div class="tile-legend"><span class="tile empty"></span> boş <span class="tile full" style="background:#6b2a22"></span> dolu <span class="tile cur"></span> şimdiki yer</div>`;
+}
+function onMoveTile(j) {
+  if (j === state.moveFrom) return;
+  if (!state.books[j]) return finishMove(j);
+  state.moveTo = j; renderMove();
+}
+function finishMove(to) {
+  const from = state.moveFrom;
+  moveBook(from, to);
+  state.moveFrom = state.moveTo = null;
+  showOnShelf(to);
+}
+
+// ───────────────────────────── yedek
+const backupJson = () => JSON.stringify({ app: 'kutuphanem', v: 2, exported: new Date().toISOString(), lib: Sync.cleanLib(toLib()) });
+async function exportBackup() {
+  const name = `Kutuphanem-yedek-${today()}.json`, data = backupJson();
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const r = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache, encoding: Encoding.UTF8 });
+      await Share.share({ title: 'Kütüphanem yedeği', url: r.uri, dialogTitle: 'Yedeği kaydet' });
+    } else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      toast('Yedek indirildi: ' + name);
+    }
+  } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast('Yedek kaydedilemedi.'); }
+}
+let importMode = 'merge';
+function pickImport(mode) { importMode = mode; const f = $('importFile'); f.value = ''; f.click(); }
+async function onImportFile(e) {
+  const file = e.target.files && e.target.files[0]; if (!file) return;
+  let lib;
+  try { const o = JSON.parse(await file.text()); if (!o || o.app !== 'kutuphanem' || !o.lib) throw 0; lib = Sync.cleanLib(o.lib); }
+  catch { return toast('Bu dosya geçerli bir Kütüphanem yedeği değil.'); }
+  const n = lib.books.length, cur = Sync.cleanLib(toLib());
+  if (importMode === 'replace') {
+    if (!confirm(`Bu cihazdaki kütüphane silinip yedekteki ${n} kitap yüklensin mi?`)) return;
+    const now = Date.now(), dead = { ...cur.dead, ...lib.dead };
+    cur.books.forEach(b => { if (!lib.books.some(x => x.id === b.id)) dead[b.id] = now; });
+    lib.books.forEach(b => { b.u = now; }); Object.values(lib.shelves).forEach(v => { v.u = now; });
+    if (lib.goal) lib.goal.u = now;
+    lib.dead = dead; applyLib(lib);
+  } else {
+    if (!confirm(`Yedekteki ${n} kitap bu cihazdakilerle birleştirilsin mi?`)) return;
+    applyLib(Sync.mergeLibs(cur, lib));
+  }
+  persist(); closeSheet(); toast('Yedek yüklendi.');
+}
+
+// ───────────────────────────── cihazlar arası eşitleme (GitHub Gist)
+const SKEY = 'kutuphanem-sync-v1';
+const sync = (() => { try { return JSON.parse(localStorage.getItem(SKEY) || '{}'); } catch { return {}; } })();
+const saveSync = () => { try { localStorage.setItem(SKEY, JSON.stringify(sync)); } catch { /* yok say */ } };
+let syncBusy = false, syncAgain = false, syncT = null, deferred = null;
+const toLib = () => ({
+  goal: state.goalN ? { n: state.goalN, u: state.goalU } : null, shelves: state.shelves,
+  books: Object.entries(state.books).map(([k, b]) => ({ ...b, slot: +k })), dead: state.dead,
+});
+
+function applyLib(lib) {
+  const oldBooks = state.books, oldGoal = state.goalN, oldShelves = JSON.stringify(state.shelves);
+  const books = {}; lib.books.forEach(b => { const { slot, ...rest } = b; books[slot] = rest; });
+  state.books = books; state.shelves = lib.shelves; state.dead = lib.dead;
+  if (lib.goal) Object.assign(state, { goalN: lib.goal.n, goalU: lib.goal.u, goal: String(lib.goal.n) });
+  persist({ noSync: true });
+  if (!scene.renderer) return;
+  scene.setBooks(books);
+  $('goalInput').value = state.goal;
+  if (state.goalN && state.goalN !== oldGoal) {
+    if (state.phase === 'shelf' || !oldGoal) { state.phase = 'shelf'; buildShelf(state.goalN); }
+  } else if (state.phase === 'shelf') {
+    for (let i = 0; i < state.goalN; i++) {
+      const o = oldBooks[i], n = books[i];
+      if (JSON.stringify(o) === JSON.stringify(n)) continue;
+      if (n) scene.fillSlot(i, n); else scene.emptySlot(i);
+    }
+    if (JSON.stringify(state.shelves) !== oldShelves) scene.setShelfNames(state.shelves);
+  }
+  renderChrome();
+}
+function applyDeferred() {
+  if (!deferred || state.modal != null || state.sheet === 'move') return;
+  const lib = Sync.mergeLibs(Sync.cleanLib(toLib()), deferred); deferred = null; applyLib(lib);
+}
+function scheduleSync() {
+  if (!sync.token) return;
+  clearTimeout(syncT); syncT = setTimeout(() => runSync(), 4000);
+}
+async function runSync({ manual = false } = {}) {
+  if (!sync.token) return;
+  if (syncBusy) { syncAgain = true; return; }
+  syncBusy = true; renderSyncInfo();
+  try {
+    const r = await Sync.syncLib({ token: sync.token, gistId: sync.gistId, local: Sync.cleanLib(toLib()) });
+    Object.assign(sync, { gistId: r.gistId, last: Date.now(), error: '' }); saveSync();
+    // Eşitleme sürerken yerel değişiklik olduysa kaybolmasın.
+    const cur = Sync.cleanLib(toLib()), lib = Sync.mergeLibs(cur, r.lib);
+    if (Sync.libKey(lib) !== Sync.libKey(cur)) { if (state.modal != null || state.sheet === 'move') deferred = lib; else applyLib(lib); }
+    if (Sync.libKey(lib) !== Sync.libKey(r.lib)) syncAgain = true;
+    if (manual) toast('Eşitlendi.');
+  } catch (e) {
+    sync.error = (e && e.message) || 'Eşitlenemedi'; saveSync();
+    if (manual) toast('Eşitlenemedi: ' + sync.error);
+  } finally {
+    syncBusy = false; renderSyncInfo();
+    if (syncAgain) { syncAgain = false; scheduleSync(); }
+  }
+}
+function syncInfoText() {
+  if (syncBusy) return 'Eşitleniyor…';
+  const when = sync.last ? new Date(sync.last).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+  if (sync.error) return `Son deneme başarısız: ${sync.error}.${when ? ' Son başarılı eşitleme: ' + when : ''}`;
+  return when ? `Bağlı. Son eşitleme: ${when}` : 'Bağlı. Henüz eşitlenmedi.';
+}
+function renderSyncInfo() { const el = $('syncStatus'); if (el) el.textContent = syncInfoText(); }
+
+function renderMore() {
+  $('sheetBody').innerHTML = `
+    <h4>Görünüm</h4>
+    <div class="row-btns">
+      <button type="button" class="btn btn-secondary" data-do="wide">Geniş görünüm</button>
+      <button type="button" class="btn btn-secondary" data-do="goal">Okuma hedefini değiştir</button>
+    </div>
+    <h4>Yedek</h4>
+    <p class="note">Kütüphanenizin (kapaklarla birlikte) bir kopyasını dosya olarak saklayın.</p>
+    <div class="row-btns">
+      <button type="button" class="btn btn-secondary" data-do="backup">Yedeği kaydet</button>
+      <button type="button" class="btn btn-secondary" data-do="restore">Yedekten ekle</button>
+      <button type="button" class="btn btn-ghost" data-do="replace">Yedekle değiştir</button>
+    </div>
+    <h4>Cihazlar arası eşitleme</h4>
+    ${sync.token ? `
+      <p class="note" id="syncStatus">${esc(syncInfoText())}</p>
+      <div class="row-btns">
+        <button type="button" class="btn btn-primary" data-do="syncnow">Şimdi eşitle</button>
+        <button type="button" class="btn btn-ghost" data-do="disconnect">Bağlantıyı kes</button>
+      </div>
+      <p class="note">Değişiklikler kendiliğinden eşitlenir. Anahtar bu cihazda şifresiz saklanır; bu yüzden yalnızca “gist” izni verin.</p>`
+    : `
+      <p class="note">Telefon, tablet ve bilgisayardaki kütüphane aynı olsun. Verileriniz kendi GitHub hesabınızdaki gizli bir gist dosyasında saklanır.</p>
+      <ol class="note-list">
+        <li>GitHub'da <b>Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)</b> yolunu izleyin.</li>
+        <li>Yalnızca <b>gist</b> kutusunu işaretleyin, süreyi “No expiration” yapıp oluşturun.</li>
+        <li>Çıkan anahtarı (<b>ghp_</b> ile başlar) aşağıya yapıştırın. Diğer cihazlarda da aynı anahtarı girin.</li>
+      </ol>
+      <input class="input" id="syncToken" type="password" placeholder="ghp_…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="GitHub anahtarı">
+      <div class="row-btns"><button type="button" class="btn btn-primary" data-do="connect">Bağlan ve eşitle</button></div>`}`;
+}
+function onSheetAction(a) {
+  if (a === 'swap') return finishMove(state.moveTo);
+  if (a === 'noswap') { state.moveTo = null; return renderMove(); }
+  if (a === 'wide') { closeSheet(); return scene.setWide(true); }
+  if (a === 'goal') return changeGoal();
+  if (a === 'backup') return exportBackup();
+  if (a === 'restore') return pickImport('merge');
+  if (a === 'replace') return pickImport('replace');
+  if (a === 'connect') {
+    const t = ($('syncToken').value || '').trim();
+    if (t.length < 20) return toast('Anahtarı eksiksiz yapıştırın.');
+    Object.assign(sync, { token: t, gistId: '', last: 0, error: '' }); saveSync(); renderMore(); return runSync({ manual: true });
+  }
+  if (a === 'syncnow') return runSync({ manual: true });
+  if (a === 'disconnect') {
+    if (!confirm('Eşitleme kapatılsın mı? Bu cihazdaki kitaplar silinmez.')) return;
+    Object.assign(sync, { token: '', gistId: '', last: 0, error: '' }); saveSync(); renderMore();
+  }
+}
+App.addListener('appStateChange', ({ isActive }) => { if (isActive) runSync(); });
+window.addEventListener('online', () => runSync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (sync.last || 0) > 15000) runSync(); });
+setInterval(() => { if (!document.hidden) runSync(); }, 180000);
+
+$('shelvesBtn').addEventListener('click', () => openSheet('shelves'));
+$('moreBtn').addEventListener('click', () => openSheet('more'));
 $('searchBtn').addEventListener('click', () => openSheet('search'));
 $('statsBtn').addEventListener('click', () => openSheet('stats'));
 $('openFoundBtn').addEventListener('click', () => { if (state.found != null) openSlot(state.found); });
@@ -494,8 +759,9 @@ App.addListener('backButton', () => {
 scene.day = state.day;
 scene.init({ goalN: state.goalN, books: state.books }).then(() => {
   $('loading').hidden = true;
-  if (state.goalN > 0) state.phase = 'shelf';
+  if (state.goalN > 0) { state.phase = 'shelf'; scene.setShelfNames(state.shelves); }
   renderChrome();
+  runSync();
 }).catch((err) => {
   console.error(err);
   $('loading').textContent = 'Kütüphane açılamadı. Cihazda 3B grafik (WebGL) kullanılamıyor olabilir.';

@@ -51,19 +51,26 @@
         <span class="hud-hint" id="hint"></span>
         <button type="button" class="hud-view" id="searchBtn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-          <span>Kitap ara</span>
+          <span>Ara</span>
+        </button>
+        <button type="button" class="hud-view" id="shelvesBtn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span>Raflar</span>
         </button>
         <button type="button" class="hud-view" id="statsBtn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 20v-7M12 20V4M19 20v-11"/></svg>
           <span>İstatistik</span>
         </button>
+        <button type="button" class="hud-view" id="moreBtn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+          <span>Diğer</span>
+        </button>
         <button type="button" class="hud-view" id="openFoundBtn" hidden>Kartı aç</button>
         <button type="button" class="hud-goal" id="doneFoundBtn" hidden>Tamam</button>
-        <button type="button" class="hud-view" id="viewBtn">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
-          <span id="viewLabel">Geniş görünüm</span>
+        <button type="button" class="hud-view" id="viewBtn" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+          <span id="viewLabel">Rafıma dön</span>
         </button>
-        <button type="button" class="hud-goal" id="changeGoalBtn">Hedefi değiştir</button>
       </div>
       <div class="hud-progress"><div id="progress"></div></div>
     </section>

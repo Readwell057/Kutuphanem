@@ -25,7 +25,15 @@ const KY = 'https://www.kitapyurdu.com';
 const HEADERS = { 'Accept-Language': 'tr-TR,tr;q=0.9', Accept: 'text/html,application/xhtml+xml' };
 const native = () => Capacitor.isNativePlatform();
 
+// Windows (Electron) sürümünde istekler uygulamanın kendi katmanından yapılır.
+const desk = () => (typeof window !== 'undefined' && window.kutuphanemHttp) || null;
+
 async function getHtml(url, signal) {
+  if (desk()) {
+    const r = await desk().get(url);
+    if (r.status !== 200) throw new Error('Kitapyurdu ' + r.status);
+    return String(r.data);
+  }
   if (native()) {
     const r = await CapacitorHttp.get({ url, headers: HEADERS, connectTimeout: 8000, readTimeout: 8000 });
     if (r.status !== 200) throw new Error('Kitapyurdu ' + r.status);
@@ -106,7 +114,11 @@ async function imageToData(url) {
   if (!url) return '';
   try {
     let src;
-    if (native()) {
+    if (desk()) {
+      const r = await desk().get(url, true);
+      if (r.status !== 200 || !r.data) return '';
+      src = `data:image/jpeg;base64,${r.data}`;
+    } else if (native()) {
       const r = await CapacitorHttp.get({ url, responseType: 'blob', headers: { Accept: 'image/*' }, connectTimeout: 8000, readTimeout: 8000 });
       if (r.status !== 200 || !r.data) return '';
       src = `data:image/jpeg;base64,${r.data}`;

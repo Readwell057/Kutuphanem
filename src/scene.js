@@ -16,6 +16,7 @@ export class LibraryScene {
     this.host = host;
     this.onFoundClear = onFoundClear || (() => {});
     this.found = null;
+    this.shelves = []; this.shelfNames = {}; this.plates = [];
     this.onHover = onHover || (() => {});
     this.onPick = onPick || (() => {});
     this.onWideChange = onWideChange || (() => {});
@@ -637,15 +638,16 @@ export class LibraryScene {
   reserve(N) {
     this.reserved.forEach(row => { this.clearRow(row); this.fillDecor(row, row.x0 + .006, this.rowSink(row)); });
     this.reserved = []; this.slots = []; this.found = null; this.leaveFree();
-    if (this.plate) { this.scene.remove(this.plate); this.plate = null; }
+    this.clearPlates();
     const order = [[1, 3], [1, 2], [1, 4], [1, 1], [0, 3], [2, 3], [0, 2], [2, 2], [1, 5], [1, 0], [0, 4], [2, 4], [0, 1], [2, 1], [0, 5], [2, 5], [0, 0], [2, 0]];
-    let rem = N, idx = 0, first = true;
+    let rem = N, idx = 0;
     for (const [b, l] of order) {
       if (rem <= 0) break;
       const row = this.rows.find(r => r.b === b && r.l === l);
       const cap = Math.floor((row.x1 - row.x0 - .02) / .04), n = Math.min(cap, rem);
       this.clearRow(row);
       const start = row.x0 + .012;
+      row.first = idx; row.count = n;
       for (let k = 0; k < n; k++) {
         const h = .25 + ((idx * 7919) % 5) * .009, d = .2;
         const cover = lit({ color: '#e9dfc9', roughness: .7 });
@@ -659,22 +661,51 @@ export class LibraryScene {
         const bk = this.books[idx]; if (bk) this.applyBook(m, bk);
         idx++;
       }
-      if (first) {
-        first = false;
-        const [c, g] = this.cv(256, 64);
-        const gr = g.createLinearGradient(0, 0, 0, 64); gr.addColorStop(0, '#d8b878'); gr.addColorStop(1, '#9a7840');
-        g.fillStyle = gr; g.fillRect(0, 0, 256, 64); g.strokeStyle = 'rgba(60,40,15,.6)'; g.lineWidth = 3; g.strokeRect(5, 5, 246, 54);
-        g.fillStyle = '#3a2810'; g.font = '600 34px "Cormorant Garamond"'; g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillText(`${N} kitap`, 128, 34);
-        this.plate = this.box(.15, .026, .004, lit({ map: this.tex(c), metalness: .7, roughness: .35 }), start + .085, row.y - .02, this.D + .004);
-      }
       this.fillDecor(row, start + n * .04 + .008, this.rowSink(row));
       this.reserved.push(row); rem -= n;
     }
+    this.shelves = this.reserved.map(r => ({ first: r.first, count: r.count, row: r }));
+    this.buildPlates();
     this.rebuildDecor();
     let a = 1e9, bx = -1e9, c = 1e9, d = -1e9;
     this.slots.forEach(m => { a = Math.min(a, m.position.x); bx = Math.max(bx, m.position.x); c = Math.min(c, m.position.y - m.scale.y / 2); d = Math.max(d, m.position.y + m.scale.y / 2); });
     this.zone = { cx: (a + bx) / 2, cy: (c + d) / 2, w: bx - a + .1, h: d - c + .06 };
+  }
+
+  // ───────────────────────────── raf adları
+  clearPlates() {
+    this.plates.forEach(m => { this.scene.remove(m); if (m.material.map) m.material.map.dispose(); m.material.dispose(); });
+    this.plates = [];
+  }
+  setShelfNames(names) { this.shelfNames = names || {}; if (this.shelves.length) { this.buildPlates(); this.dirty = true; } }
+  buildPlates() {
+    this.clearPlates();
+    this.shelves.forEach((sh, k) => {
+      const row = sh.row, name = ((this.shelfNames[k] || {}).name || '').trim();
+      const text = name ? `${k + 1}. Raf · ${name}` : `${k + 1}. Raf`;
+      const [c, g] = this.cv(1024, 80);
+      const gr = g.createLinearGradient(0, 0, 0, 80); gr.addColorStop(0, '#d8b878'); gr.addColorStop(1, '#9a7840');
+      g.fillStyle = gr; g.fillRect(0, 0, 1024, 80); g.strokeStyle = 'rgba(60,40,15,.6)'; g.lineWidth = 4; g.strokeRect(5, 5, 1014, 70);
+      g.fillStyle = '#3a2810'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      let size = 52; g.font = `600 ${size}px "Cormorant Garamond"`;
+      while (g.measureText(text).width > 960 && size > 20) { size -= 2; g.font = `600 ${size}px "Cormorant Garamond"`; }
+      g.fillText(text, 512, 42);
+      const w = Math.min(.36, row.x1 - row.x0 - .04);
+      const m = this.box(w, w * 80 / 1024, .004, lit({ map: this.tex(c) }), row.x0 + .012 + w / 2, row.y - .02, this.D + .004);
+      this.plates.push(m);
+    });
+  }
+  shelfOf(i) { return this.shelves.findIndex(s => i >= s.first && i < s.first + s.count); }
+  // Kamerayı bir rafa götürür; sonra istediğiniz kadar yakınlaşıp uzaklaşabilirsiniz.
+  focusShelf(k) {
+    const sh = this.shelves[k]; if (!sh || this.phase !== 'shelf') return;
+    const row = sh.row, tv = Math.tan(this.cam.fov * Math.PI / 360);
+    const w = row.x1 - row.x0, tgt = {
+      x: (row.x0 + row.x1) / 2, y: row.y + row.clear / 2,
+      dist: Math.max((row.clear / 2 + .07) / tv, (w / 2 + .05) / (tv * this.cam.aspect)),
+    };
+    this.enterFree(); const f = this.free, from = { ...f }; this.clampFree(tgt);
+    this.tween(900, (e) => { if (!this.free) return; f.x = from.x + (tgt.x - from.x) * e; f.y = from.y + (tgt.y - from.y) * e; f.dist = from.dist + (tgt.dist - from.dist) * e; this.clampFree(f); this.applyFree(); }, 'zoom');
   }
 
   coverCanvas(f, i) {

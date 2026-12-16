@@ -1,0 +1,8 @@
+appId: com.kutuphanem.app
+productName: Kutuphanem
+directories: { output: release }
+files: ["dist/**", "electron/**", "package.json", "!**/node_modules/**"]
+win:
+  target: [portable]
+  icon: resources/ic_launcher.png
+artifactName: Kutuphanem.${ext}

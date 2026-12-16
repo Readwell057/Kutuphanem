@@ -10,6 +10,13 @@ Tablet için 3 boyutlu okuma kütüphanesi. Okuma hedefinizi belirleyin, rafın�
 
 Güncelleme için yeni ZIP'i aynı şekilde yüklemeniz yeterli.
 
+## Raflar, yedek ve eşitleme
+- **Raflar:** her rafa ad verin (örn. "Macera"); ad rafın altındaki plakada görünür. **Rafı göster** kamerayı o rafa götürür.
+- **Taşı:** katalog kartındaki **Taşı** ile kitabı başka bir yere koyun; dolu yerle yer değiştirebilirsiniz.
+- **Yedek:** Diğer > Yedeği kaydet / Yedekten ekle / Yedekle değiştir.
+- **Eşitleme:** Diğer > Cihazlar arası eşitleme. GitHub'da yalnızca "gist" izinli bir anahtar oluşturup her cihazda girin. Kitaplar, raf adları ve hedef kendiliğinden eşitlenir.
+- **Windows:** Actions çıktısındaki `Kutuphanem.exe` dosyası (kurulum gerektirmez). İmzasız olduğu için Windows ilk açılışta uyarı gösterebilir: "Ek bilgi > Yine de çalıştır".
+
 ## Yakınlaştırma
 İki parmakla istediğiniz rafa yaklaşıp uzaklaşın, tek parmakla raflar arasında gezin. **+ / −** düğmeleri de kullanılabilir; **Rafıma dön** başa getirir.
 
