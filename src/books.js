@@ -17,7 +17,133 @@ const GENRE_MATCH = [
 
 export const coverUrl = (id, size = 'L') => `https://covers.openlibrary.org/b/id/${id}-${size}.jpg`;
 
+// ───────────────────────────── Kitapyurdu
+// Kitapyurdu'nun açık bir API'si yok; sayfayı telefonda (CORS'suz, yerel HTTP ile) okuyup ayrıştırıyoruz.
+// Site düzeni değişirse burası bozulabilir; o durumda Open Library'ye geçilir.
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+const KY = 'https://www.kitapyurdu.com';
+const HEADERS = { 'Accept-Language': 'tr-TR,tr;q=0.9', Accept: 'text/html,application/xhtml+xml' };
+const native = () => Capacitor.isNativePlatform();
+
+async function getHtml(url, signal) {
+  if (native()) {
+    const r = await CapacitorHttp.get({ url, headers: HEADERS, connectTimeout: 8000, readTimeout: 8000 });
+    if (r.status !== 200) throw new Error('Kitapyurdu ' + r.status);
+    return String(r.data);
+  }
+  const r = await fetch(url, { signal }); // tarayıcıda CORS yüzünden başarısız olur
+  if (!r.ok) throw new Error('Kitapyurdu ' + r.status);
+  return r.text();
+}
+const abs = (u) => !u ? '' : u.startsWith('//') ? 'https:' + u : u.startsWith('/') ? KY + u : u;
+const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+const imgOf = (img) => abs(img && (img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('src') || ''));
+const BOOK = /\/kitap\/[^/?#]+\/(\d+)\.html/;
+
+// Sonuç sayfasını sayfa düzenine bağımlı olmadan okur: kitap bağlantısından yukarı çıkıp
+// yazar bağlantısını ve kapağı barındıran ilk kutuyu bulur.
+export function parseKitapyurduList(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out = [], seen = new Set();
+  doc.querySelectorAll('a[href*="/kitap/"]').forEach(a => {
+    const m = (a.getAttribute('href') || '').match(BOOK); if (!m || seen.has(m[1])) return;
+    let box = a, found = null;
+    for (let i = 0; i < 7 && box.parentElement; i++) {
+      box = box.parentElement;
+      if (box.querySelector('a[href*="/yazar/"]')) { found = box; break; }
+    }
+    if (!found) return;
+    // Kutu birden çok kitap içeriyorsa yanlış kutudur.
+    const ids = new Set([...found.querySelectorAll('a[href*="/kitap/"]')].map(x => (x.getAttribute('href').match(BOOK) || [])[1]).filter(Boolean));
+    if (ids.size > 1) return;
+    const anchors = [...found.querySelectorAll('a[href*="/kitap/"]')];
+    const img = found.querySelector('img');
+    const title = clean(anchors.map(x => x.textContent).sort((x, y) => y.length - x.length)[0]) || clean(img && img.getAttribute('alt'));
+    if (!title) return;
+    seen.add(m[1]);
+    out.push({
+      id: m[1], url: abs(a.getAttribute('href').split('?')[0]), title,
+      author: clean([...found.querySelectorAll('a[href*="/yazar/"]')].map(x => x.textContent).filter(Boolean)[0]),
+      publisher: clean((found.querySelector('a[href*="/yayinevi/"]') || {}).textContent),
+      thumb: imgOf(img),
+    });
+  });
+  return out;
+}
+
+export function parseKitapyurduBook(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const meta = (p) => (doc.querySelector(`meta[property="${p}"]`) || {}).content || '';
+  const text = doc.body ? doc.body.textContent : '';
+  const pages = (text.match(/Sayfa Sayısı:\s*(\d{1,5})/) || [])[1] || '';
+  const og = meta('og:image');
+  return { pages, cover: abs(og), isbn: (text.match(/ISBN:\s*([0-9Xx-]{10,17})/) || [])[1] || '' };
+}
+
+async function searchKitapyurdu(q, signal) {
+  let list = [];
+  for (const route of ['product/list', 'product/search']) {
+    const html = await getHtml(`${KY}/index.php?route=${route}&filter_name=${encodeURIComponent(q)}`, signal);
+    list = parseKitapyurduList(html);
+    if (list.length) break;
+  }
+  return list.slice(0, 8).map(b => ({
+    key: 'ky' + b.id, source: 'ky', url: b.url, title: b.title, author: b.author,
+    publisher: b.publisher, year: '', pages: '', cover: '', thumb: b.thumb, genres: [],
+  }));
+}
+
+// Seçilen kitabın sayfa sayısını ve kapağını getirir; kapak cihaza kayıtlı küçük bir resme çevrilir
+// (çevrimdışı çalışsın ve 3B kitabın üstüne boyanabilsin diye).
+export async function loadKitapyurduDetail(r) {
+  const d = parseKitapyurduBook(await getHtml(r.url));
+  const big = d.cover.replace(/miw:\d+\/mih:\d+/, 'miw:500/mih:500');
+  const cover = (await imageToData(big)) || (await imageToData(d.cover)) || (await imageToData(r.thumb)) || '';
+  return { pages: d.pages, cover };
+}
+
+async function imageToData(url) {
+  if (!url) return '';
+  try {
+    let src;
+    if (native()) {
+      const r = await CapacitorHttp.get({ url, responseType: 'blob', headers: { Accept: 'image/*' }, connectTimeout: 8000, readTimeout: 8000 });
+      if (r.status !== 200 || !r.data) return '';
+      src = `data:image/jpeg;base64,${r.data}`;
+    } else {
+      const b = await (await fetch(url)).blob();
+      src = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(b); });
+    }
+    return await new Promise((ok) => {
+      const img = new Image();
+      img.onload = () => {
+        if (img.width < 40) return ok('');
+        const sc = Math.min(1, 360 / img.width), c = document.createElement('canvas');
+        c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        ok(c.toDataURL('image/jpeg', .85));
+      };
+      img.onerror = () => ok(''); img.src = src;
+    });
+  } catch { return ''; }
+}
+
+// Önce Kitapyurdu; sonuç yoksa ya da ulaşılamazsa Open Library.
 export async function searchBooks(q, { signal } = {}) {
+  let note = '';
+  try {
+    const r = await searchKitapyurdu(q, signal);
+    if (r.length) return { results: r, source: 'Kitapyurdu' };
+    note = 'Kitapyurdu\'nda sonuç bulunamadı';
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    note = 'Kitapyurdu\'na ulaşılamadı';
+    console.warn('Kitapyurdu', e);
+  }
+  return { results: await searchOpenLibrary(q, { signal }), source: 'Open Library', note };
+}
+
+async function searchOpenLibrary(q, { signal } = {}) {
   const url = `${SEARCH}?q=${encodeURIComponent(q)}&limit=10&lang=${LANG}&fields=${FIELDS}`;
   const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`Open Library ${res.status}`);

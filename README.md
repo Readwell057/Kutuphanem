@@ -18,7 +18,7 @@ Güncelleme için yeni ZIP'i aynı şekilde yüklemeniz yeterli.
 - **İstatistik:** kayıtlı, rafta, okunan ve okunacak kitap sayıları.
 
 ## Notlar
-- Kitap arama ve kapaklar için internet gerekir (Open Library). Kütüphaneniz tablette saklanır.
+- Kitap eklerken ad, yazar, sayfa sayısı ve kapak önce Kitapyurdu'ndan alınır; ulaşılamazsa Open Library kullanılır. İnternet gerekir; kapaklar bir kez indirilir, sonra çevrimdışı da görünür. Kütüphaneniz tablette saklanır.
 - Uygulama silinirse kayıtlar da silinir.
 - `resources/debug.keystore` kişisel kurulum içindir; Play Store'da yayınlamak için kullanmayın.
 

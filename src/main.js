@@ -8,7 +8,7 @@ import { App } from '@capacitor/app';
 import './styles/classical.css';
 import './styles/app.css';
 import { LibraryScene } from './scene.js';
-import { searchBooks, coverColor } from './books.js';
+import { searchBooks, loadKitapyurduDetail, coverColor } from './books.js';
 
 const KEY = 'kutuphanem-v1';
 const SW = ['#6b2a22', '#2f4a3a', '#1f2d44', '#8a6a3a', '#4a3a5a', '#2a2622', '#9b3b2f', '#3c5560'];
@@ -298,7 +298,7 @@ function onCoverFile(e) {
 }
 
 // ───────────────────────────── Open Library search in the Title field
-let searchT = null, searchCtl = null, results = [], active = -1;
+let searchT = null, searchCtl = null, results = [], active = -1, resultSrc = '';
 function scheduleSearch() {
   clearTimeout(searchT);
   const q = state.form.title.trim();
@@ -310,10 +310,11 @@ async function runSearch(q) {
   searchCtl = new AbortController();
   $('spin').hidden = false;
   try {
-    results = await searchBooks(q, { signal: searchCtl.signal });
+    const r = await searchBooks(q, { signal: searchCtl.signal });
+    results = r.results; resultSrc = r.note ? `${r.note}; sonuçlar Open Library'den` : 'Kaynak: ' + r.source;
     active = -1; showSuggest();
   } catch (e) {
-    if (e.name !== 'AbortError') { results = []; showSuggest('Open Library\'ye ulaşılamadı. İnternetinizi kontrol edin ya da bilgileri elle yazın.'); }
+    if (e.name !== 'AbortError') { results = []; showSuggest('Kitap bilgisine ulaşılamadı. İnternetinizi kontrol edin ya da bilgileri elle yazın.'); }
   } finally { if ($('spin')) $('spin').hidden = true; }
 }
 function showSuggest(msg) {
@@ -322,9 +323,9 @@ function showSuggest(msg) {
     : results.length ? results.map((r, k) => `
       <button type="button" role="option" data-pick="${k}" class="${k === active ? 'active' : ''}" onmousedown="event.preventDefault()">
         ${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<span class="thumb"></span>'}
-        <span style="min-width:0"><div class="s-t">${esc(r.title)}</div><div class="s-a">${esc(r.author || 'Yazar bilinmiyor')}</div></span>
+        <span style="min-width:0"><div class="s-t">${esc(r.title)}</div><div class="s-a">${esc(r.author || 'Yazar bilinmiyor')}${r.publisher ? ' · ' + esc(r.publisher) : ''}</div></span>
         <span class="s-y">${esc(r.year)}</span>
-      </button>`).join('') + '<div class="s-foot">Kaynak: Open Library</div>'
+      </button>`).join('') + `<div class="s-foot">${esc(resultSrc)}</div>`
       : '<div class="s-empty">Sonuç yok. Yazmaya devam edin ya da kartı elle doldurun.</div>';
   el.hidden = false; $('fTitle').setAttribute('aria-expanded', 'true');
 }
@@ -350,6 +351,20 @@ function applyResult(k) {
   if (r.genres.length) f.tags = [...new Set([...(f.tags || []), ...r.genres])];
   $('fTitle').value = f.title; $('fAuthor').value = f.author; $('fPages').value = f.pages;
   hideSuggest(); renderCardParts(); queuePreview();
+  if (r.source === 'ky') {
+    // Sayfa sayısı ve kapak ürün sayfasından gelir.
+    $('coverLabel').textContent = 'Kapak yükleniyor…';
+    loadKitapyurduDetail(r).then(d => {
+      const cur = state.form; if (!cur || cur.olKey !== r.key) return;
+      if (d.pages && !cur.pages) { cur.pages = d.pages; $('fPages').value = d.pages; }
+      if (d.cover) {
+        cur.cover = d.cover;
+        coverColor(d.cover).then(col => { if (state.form && state.form.cover === d.cover) { if (col) state.form.color = col; renderCardParts(); queuePreview(); } });
+      }
+      renderCardParts(); queuePreview();
+    }).catch(() => { renderCardParts(); toast('Kapak alınamadı. Kapağı elle yükleyebilirsiniz.'); });
+    return;
+  }
   if (r.cover) coverColor(r.cover).then(col => { if (col && state.form && state.form.cover === r.cover) { state.form.color = col; renderCardParts(); queuePreview(); } });
 }
 
